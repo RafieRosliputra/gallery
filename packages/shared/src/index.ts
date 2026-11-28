@@ -41,6 +41,8 @@ export interface AdminStatusResponse {
   pendingR2: number;
   r2Enabled: boolean;
   lastScanAt: string | null;
+  /** Counts from the last finished scan pass. */
+  lastScan?: { finishedAt: string; added: number; changed: number; deleted: number } | null;
   errors24h: number;
 }
 

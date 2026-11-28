@@ -66,8 +66,14 @@
     if (busy) return;
     busy = true;
     try {
-      await api.rescan();
-      notice = 'Rescan requested.';
+      notice = 'Scanning folders…';
+      const result = await api.scanNow();
+      notice = result
+        ? result.added
+          ? `Scan done · ${formatCount(result.added)} new photos`
+          : 'Scan done · nothing new'
+        : 'Scan is taking long — check again soon.';
+      await load();
     } catch {
       notice = 'Could not start the rescan.';
     } finally {
