@@ -10,6 +10,28 @@
   let { active, children }: { active: 'timeline' | 'albums' | 'clients' | 'status'; children: import('svelte').Snippet } = $props();
 
   let status = $state<AdminStatusView | null>(null);
+  let scanning = $state(false);
+  let scanNote = $state('');
+
+  async function scanNow() {
+    if (scanning) return;
+    scanning = true;
+    scanNote = 'Scanning folders…';
+    try {
+      const result = await api.scanNow();
+      scanNote = !result
+        ? 'Scan is taking long — check again soon.'
+        : result.added + result.changed + result.deleted === 0
+          ? 'Done · nothing new'
+          : `Done · ${formatCount(result.added)} new${result.changed ? `, ${formatCount(result.changed)} changed` : ''}${result.deleted ? `, ${formatCount(result.deleted)} removed` : ''}`;
+      status = await api.getAdminStatus();
+    } catch {
+      scanNote = 'Could not start the scan.';
+    } finally {
+      scanning = false;
+      window.setTimeout(() => (scanNote = ''), 6000);
+    }
+  }
 
   onMount(async () => {
     try {
@@ -54,6 +76,11 @@
       <div class="bar"><div class="fill" style:width={`${hotPercent}%`}></div></div>
       <span class="muted">Kept 30 days, then removed automatically</span>
       <span class="muted">Last scan: {status?.lastScanAt ? formatLocalClock(status.lastScanAt) : '—'} · {formatCount(status?.assets)} photos</span>
+      <button type="button" class="scan" onclick={scanNow} disabled={scanning}>
+        <Icon name="refresh" size={14} strokeWidth={2} />
+        {scanning ? 'Scanning…' : 'Scan folders now'}
+      </button>
+      {#if scanNote}<span class="scan-note" role="status">{scanNote}</span>{/if}
     </div>
   </nav>
 
@@ -63,6 +90,31 @@
 </div>
 
 <style>
+  .scan {
+    margin-top: 6px;
+    height: 34px;
+    border: 1px solid rgb(255 255 255 / 0.25);
+    border-radius: 6px;
+    background: transparent;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .scan:hover {
+    background: rgb(255 255 255 / 0.08);
+  }
+  .scan:disabled {
+    opacity: 0.6;
+  }
+  .scan-note {
+    font-size: 12px;
+    color: #9fd8cf;
+  }
   .shell {
     display: flex;
     flex-wrap: wrap;

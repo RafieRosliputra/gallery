@@ -20,6 +20,31 @@
   let note = $state('');
   let savingClient = $state(false);
   let working = $state(false);
+  let treeVersion = $state(0);
+  let scanning = $state(false);
+
+  // A scan (from here or the sidebar) found new folders: reload the tree.
+  $effect(() => {
+    const onScanned = () => {
+      treeVersion += 1;
+      void refresh();
+    };
+    window.addEventListener('gallery:scanned', onScanned);
+    return () => window.removeEventListener('gallery:scanned', onScanned);
+  });
+
+  async function scanNow() {
+    if (scanning) return;
+    scanning = true;
+    try {
+      const result = await api.scanNow();
+      flash(result ? (result.added ? `Scan done · ${formatCount(result.added)} new photos` : 'Scan done · nothing new') : 'Scan is taking long — try again soon.');
+    } catch {
+      error = 'Could not start the scan.';
+    } finally {
+      scanning = false;
+    }
+  }
 
   const id = $derived(page.params.id ?? '');
   const totalPhotos = $derived(albums.reduce((sum, album) => sum + album.count, 0));
@@ -170,12 +195,19 @@
 {:else if client}
   <div class="body">
     <section class="panel tree-panel">
-      <h2>Folders</h2>
+      <div class="panel-head">
+        <h2>Folders</h2>
+        <button type="button" class="ghost small" onclick={scanNow} disabled={scanning}>
+          {scanning ? 'Scanning…' : 'Scan folders now'}
+        </button>
+      </div>
       <p class="hint">
         Tick a folder = it becomes an album for this client. Inside an album, set subfolders to <strong>Hidden</strong> to keep
         them off the public page.
       </p>
-      <AlbumTree bind:albums mode="client" ontick={tick} onuntick={untick} onchange={saveRules} />
+      {#key treeVersion}
+        <AlbumTree bind:albums mode="client" ontick={tick} onuntick={untick} onchange={saveRules} />
+      {/key}
     </section>
 
     <aside class="aside">
@@ -287,6 +319,12 @@
   .panel h2 {
     font-size: 16px;
     font-weight: 600;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
   .hint {
     margin: 0;

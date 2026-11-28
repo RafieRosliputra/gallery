@@ -77,13 +77,22 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
         pending_r2: number;
         last_scan_at: Date | null;
         errors24h: number;
+        last_added: number | null;
+        last_changed: number | null;
+        last_deleted: number | null;
       }>(
         `SELECT
            (SELECT count(*) FROM asset WHERE deleted_at IS NULL)::int AS assets,
            (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = false)::int AS pending_thumbs,
            (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false)::int AS pending_r2,
            (SELECT max(finished_at) FROM scan_run) AS last_scan_at,
-           (SELECT count(*) FROM job_error WHERE created_at > now() - interval '24 hours')::int AS errors24h`,
+           (SELECT count(*) FROM job_error WHERE created_at > now() - interval '24 hours')::int AS errors24h,
+           last.added AS last_added, last.changed AS last_changed, last.deleted AS last_deleted
+         FROM (SELECT 1) one
+         LEFT JOIN LATERAL (
+           SELECT added, changed, deleted FROM scan_run
+           WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1
+         ) last ON true`,
       );
       const row = rows[0];
       if (!row) throw new Error('status query returned no rows');
@@ -93,6 +102,14 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
         pendingR2: deps.r2Enabled ? row.pending_r2 : 0,
         r2Enabled: deps.r2Enabled,
         lastScanAt: row.last_scan_at ? row.last_scan_at.toISOString() : null,
+        lastScan: row.last_scan_at
+          ? {
+              finishedAt: row.last_scan_at.toISOString(),
+              added: row.last_added ?? 0,
+              changed: row.last_changed ?? 0,
+              deleted: row.last_deleted ?? 0,
+            }
+          : null,
         errors24h: row.errors24h,
       };
       return reply.send(body);

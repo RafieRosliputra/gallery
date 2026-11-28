@@ -654,6 +654,32 @@ export const api = {
     return { buckets: response.buckets.map(toBucket) };
   },
 
+  /**
+   * Scan the folders now and wait for the pass to finish (max 2 min). Resolves
+   * with that pass's counts, and tells open admin pages via a window event.
+   */
+  async scanNow(): Promise<{ added: number; changed: number; deleted: number } | null> {
+    const before = (await request<AdminStatusView>('/admin/status')).lastScanAt;
+    try {
+      await request<{ started: boolean }>('/admin/rescan', { method: 'POST' });
+    } catch (cause) {
+      // 409 = a scan is already running; wait for it instead.
+      if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
+    }
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const status = await request<AdminStatusView>('/admin/status');
+      if (status.lastScanAt && status.lastScanAt !== before) {
+        const result = status.lastScan ?? { added: 0, changed: 0, deleted: 0 };
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('gallery:scanned', { detail: result }));
+        albumDetailCache.clear();
+        return { added: result.added, changed: result.changed, deleted: result.deleted };
+      }
+    }
+    return null;
+  },
+
   rescan() {
     return request<{ started: boolean }>('/admin/rescan', { method: 'POST' });
   }
