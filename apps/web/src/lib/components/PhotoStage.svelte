@@ -18,6 +18,7 @@
     onclose,
     ontap = undefined,
     originalUrl = undefined,
+    onquality = undefined,
     label = 'Photo'
   }: {
     items: Asset[];
@@ -26,8 +27,10 @@
     onstep: (delta: number, id: string) => void;
     onclose: () => void;
     ontap?: () => void;
-    /** Full-resolution URL used once the photo is zoomed in. */
+    /** Full-resolution URL, loaded shortly after a photo is shown (and on zoom). */
     originalUrl?: (asset: Asset) => string;
+    /** The shown photo is still a small preview ('loading') or at full resolution ('full'). */
+    onquality?: (id: string, quality: 'loading' | 'full') => void;
     label?: string;
   } = $props();
 
@@ -119,6 +122,22 @@
     if (!asset || !originalUrl || hiRes[asset.id]) return;
     hiRes = { ...hiRes, [asset.id]: 'loading' };
   }
+
+  // Load the full-resolution file once the photo has been on screen briefly
+  // (not while swiping through), so the client never mistakes a slow
+  // connection for a low-resolution photo.
+  $effect(() => {
+    const id = current?.id;
+    if (!id || !originalUrl) return;
+    const timer = setTimeout(wantHiRes, 350);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    const id = current?.id;
+    if (!id || !originalUrl || !onquality) return;
+    onquality(id, hiRes[id] === 'ready' ? 'full' : 'loading');
+  });
 
   // A new photo always starts un-zoomed.
   $effect(() => {
@@ -490,7 +509,7 @@
       </div>
       <div class="mini-bar">
         <span>{Math.round(z * 100)}%</span>
-        {#if hiRes[current.id] === 'loading'}<span class="hd">memuat HD…</span>{:else if hiRes[current.id] === 'ready'}<span class="hd">HD</span>{/if}
+        {#if hiRes[current.id] === 'ready'}<span class="hd">Full resolution</span>{:else}<span class="hd">Loading full resolution…</span>{/if}
         <button type="button" onpointerdown={(e) => e.stopPropagation()} onclick={() => resetZoom(true)}>Reset</button>
       </div>
     </div>

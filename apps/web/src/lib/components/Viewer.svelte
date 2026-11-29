@@ -36,6 +36,7 @@
   } = $props();
 
   let menuOpen = $state(false);
+  let quality = $state<{ id: string; value: 'loading' | 'full' } | null>(null);
   let toast = $state('');
   let chrome = $state(true);
   let dialog: HTMLDivElement | undefined = $state();
@@ -43,6 +44,11 @@
   const index = $derived(items.findIndex((item) => item.id === id));
   const active = $derived(items[index] ?? items[0]);
   const isFav = $derived(active ? $favourites.includes(active.id) : false);
+  const qualityLabel = $derived(
+    quality && quality.id === active?.id && quality.value === 'full'
+      ? '(at full resolution)'
+      : '(small preview, full resolution loading)'
+  );
 
   const strip = $derived.by(() => {
     if (!items.length) return [];
@@ -124,7 +130,10 @@
     </button>
     <div class="actions">
       {#if active?.name}
-        <button type="button" class="filename" title="Copy file name" onclick={copyName}>{active.name}</button>
+        <button type="button" class="filename" title="Copy file name" onclick={copyName}>
+          <span class="fname">{active.name}</span>
+          <span class="res" class:full={quality?.id === active.id && quality.value === 'full'} aria-live="polite">{qualityLabel}</span>
+        </button>
       {/if}
       <IconButton label="Share photo" name="share" size={21} hit={44} onclick={share} />
       <button
@@ -157,6 +166,7 @@
       {onclose}
       ontap={() => (chrome = !chrome)}
       originalUrl={(asset) => `${api.originalUrl(asset.id, album.slug)}&view=1`}
+      onquality={(qid, value) => (quality = { id: qid, value })}
       label={`Photo ${index + 1} of ${formatCount(total)}`}
     />
   {:else}
@@ -248,7 +258,7 @@
   }
 
   .filename {
-    max-width: 40vw;
+    max-width: 62vw;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -335,6 +345,45 @@
 
     .bottom {
       padding-bottom: 18px;
+    }
+  }
+  .filename {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  .fname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .res {
+    flex: none;
+    font-size: 11px;
+    font-weight: 500;
+    color: #f3d27a;
+    white-space: nowrap;
+  }
+  .res.full {
+    color: #9fe3c4;
+  }
+  @media (max-width: 640px) {
+    .filename {
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 0;
+      height: auto !important;
+      min-height: 32px;
+      padding-top: 3px !important;
+      padding-bottom: 3px !important;
+      line-height: 1.25;
+      border-radius: 12px !important;
+    }
+    .res {
+      font-size: 10px;
     }
   }
 </style>
