@@ -6,7 +6,12 @@ import { assertOutsideSource } from '../scan/paths.js';
 import '../scan/image-policy.js';
 
 export const GRID_HEIGHT = 300;
-export const PREVIEW_LONG_EDGE = 1600;
+/**
+ * Preview (photo opened in the viewer). Kept small to save storage; zoom loads
+ * the original. The file keeps its historical name `1600.webp` so URLs, R2 keys
+ * and the Worker route stay the same.
+ */
+export const PREVIEW_LONG_EDGE = 500;
 export const WEBP_QUALITY = 80;
 
 export interface DerivativeResult {
