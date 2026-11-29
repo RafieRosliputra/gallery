@@ -75,8 +75,8 @@ async function main() {
       if (grid.width !== 450 || grid.height !== 300) {
         throw new Error(`${row.path}: grid is ${grid.width}x${grid.height}, expected 450x300`);
       }
-      if (preview.width !== 1200 || preview.height !== 800) {
-        throw new Error(`${row.path}: preview is ${preview.width}x${preview.height}, expected 1200x800`);
+      if (preview.width !== 500 || preview.height !== 333) {
+        throw new Error(`${row.path}: preview is ${preview.width}x${preview.height}, expected 500x333`);
       }
       const thumbhash = await readFile(result.gridPath);
       if (thumbhash.length === 0) throw new Error(`${row.path}: empty grid derivative`);
@@ -84,7 +84,7 @@ async function main() {
         throw new Error(`${row.path}: thumbhash missing`);
       }
       console.log(
-        `format-check: ${row.path} grid=450x300 ${gridBytes}B preview=1200x800 ${previewBytes}B ` +
+        `format-check: ${row.path} grid=450x300 ${gridBytes}B preview=500x333 ${previewBytes}B ` +
           `thumbhash=${result.thumbhash.length}B`,
       );
     }
