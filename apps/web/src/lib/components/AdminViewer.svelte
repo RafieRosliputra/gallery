@@ -73,6 +73,13 @@
     if (pushed && !page.state.adminViewer) onclose();
   });
 
+  let quality = $state<{ id: string; value: 'loading' | 'full' } | null>(null);
+  const qualityLabel = $derived(
+    quality && quality.id === current?.id && quality.value === 'full'
+      ? '(at full resolution)'
+      : '(small preview, full resolution loading)'
+  );
+
   function onkey(event: KeyboardEvent): void {
     if (event.key === 'Escape') close();
   }
@@ -89,6 +96,7 @@
       onclose={close}
       ontap={toggleChrome}
       originalUrl={(asset) => api.originalUrl(asset.id)}
+      onquality={(qid, value) => (quality = { id: qid, value })}
       label={`Photo ${index + 1} of ${items.length}`}
     />
     <div class="bar" class:hidden={!chrome}>
@@ -102,7 +110,10 @@
         <span class="meta count">{index + 1} / {items.length}{current.camera ? ` · ${current.camera}` : ''}</span>
       </div>
       {#if current.name}
-        <button type="button" class="filename" title="Copy file name" onclick={copyName}>{copied || current.name}</button>
+        <button type="button" class="filename" title="Copy file name" onclick={copyName}>
+          <span class="fname">{copied || current.name}</span>
+          {#if !copied}<span class="res" class:full={quality?.id === current.id && quality.value === 'full'} aria-live="polite">{qualityLabel}</span>{/if}
+        </button>
       {/if}
       <a class="action" href={api.originalUrl(current.id)} download aria-label="Download original">
         <Icon name="download" size={22} />
@@ -167,7 +178,7 @@
     cursor: pointer;
   }
   .filename {
-    max-width: 40vw;
+    max-width: 62vw;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -183,5 +194,44 @@
   }
   .action:hover {
     background: rgb(255 255 255 / 0.12);
+  }
+  .filename {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+  .fname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .res {
+    flex: none;
+    font-size: 11px;
+    font-weight: 500;
+    color: #f3d27a;
+    white-space: nowrap;
+  }
+  .res.full {
+    color: #9fe3c4;
+  }
+  @media (max-width: 640px) {
+    .filename {
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 0;
+      height: auto !important;
+      min-height: 32px;
+      padding-top: 3px !important;
+      padding-bottom: 3px !important;
+      line-height: 1.25;
+      border-radius: 12px !important;
+    }
+    .res {
+      font-size: 10px;
+    }
   }
 </style>
