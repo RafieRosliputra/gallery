@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { onMount } from 'svelte';
   import type { AdminStatusView, FolderMoveEntry } from '$lib/api/models';
   import { api } from '$lib/api/client';
@@ -70,16 +71,16 @@
         title: 'Thumbnails',
         big: `${formatCount(status.pendingThumbs)} left`,
         pct: thumbPct,
-        note: 'Grid 300px + preview 1600px WebP',
-        tone: 'run',
-        tag: 'Running'
+        note: 'Auto for the last 30 days · older photos are made when opened',
+        tone: status.pendingThumbs > 0 ? 'run' : 'ok',
+        tag: status.pendingThumbs > 0 ? 'Running' : 'OK'
       },
       status.r2Enabled
         ? {
             title: 'Push to R2',
-            big: formatCount(r2done),
-            pct: r2Pct,
-            note: 'Served from Cloudflare R2',
+            big: status.pendingR2 > 0 ? `${formatCount(status.pendingR2)} left` : 'Up to date',
+            pct: status.pendingR2 > 0 ? r2Pct : 100,
+            note: 'Last 60 days on Cloudflare R2 · older ones served from tnas',
             tone: 'ok' as const,
             tag: 'OK'
           }
@@ -129,6 +130,12 @@
 </header>
 
 {#if error}<p class="error" role="alert">{error}</p>{/if}
+{#if status?.futureDated}
+  <p class="error" role="alert">
+    {formatCount(status.futureDated)} photos have a date in the future (wrong camera clock).
+    <a href={`${base}/admin/dates`}>Fix dates</a>
+  </p>
+{/if}
 
 <div class="grid">
   {#each cards as card (card.title)}

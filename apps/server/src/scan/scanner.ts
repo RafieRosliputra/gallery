@@ -313,7 +313,7 @@ async function upsertAssets(pool: Pool, rows: PendingAsset[]): Promise<{ id: str
        size = EXCLUDED.size,
        mtime = EXCLUDED.mtime,
        deriv_key = EXCLUDED.deriv_key,
-       taken_at = EXCLUDED.taken_at,
+       taken_at = CASE WHEN asset.taken_at_fixed THEN asset.taken_at ELSE EXCLUDED.taken_at END,
        w = EXCLUDED.w,
        h = EXCLUDED.h,
        mime = EXCLUDED.mime,

@@ -3,9 +3,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { SLUG_REGEX, slugify, type AdminFolderNode, type AdminFolderTreeResponse, type AdminStatusResponse } from '@gallery/shared';
 import { requireAdmin, type AuthDeps } from '../auth/routes.js';
-import { bodyRecord, NOT_FOUND_MESSAGE, parseBigIntId, sendError } from './http.js';
+import { bodyRecord, NOT_FOUND_MESSAGE, parseBigIntId, sendError, sinceDate } from './http.js';
 import { albumFolderIds, findAlbumById, findAlbumBySlug, findClientById } from './repository.js';
 import { toAssetItem } from './rows.js';
+import { registerDateRoutes } from './dates.js';
+import { R2_RECENT_DAYS, recentSql, THUMB_RECENT_DAYS } from '../jobs/recency.js';
 
 export interface AdminApiDeps {
   pool: Pool;
@@ -67,6 +69,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
   const guard = (request: Parameters<typeof requireAdmin>[0], reply: FastifyReply) =>
     requireAdmin(request, reply, deps.auth);
 
+  registerDateRoutes(app, { pool: deps.pool, guard });
+
   app.get('/s/api/admin/status', async (request, reply) => {
     const session = await guard(request, reply);
     if (!session) return reply;
@@ -80,11 +84,15 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
         last_added: number | null;
         last_changed: number | null;
         last_deleted: number | null;
+        future_dated: number;
       }>(
         `SELECT
            (SELECT count(*) FROM asset WHERE deleted_at IS NULL)::int AS assets,
-           (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = false)::int AS pending_thumbs,
-           (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false)::int AS pending_r2,
+           (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = false AND thumb_attempts < 5
+              AND (${recentSql(THUMB_RECENT_DAYS)} OR thumb_queued_at > now() - interval '15 minutes'))::int AS pending_thumbs,
+           (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false
+              AND ${recentSql(R2_RECENT_DAYS)})::int AS pending_r2,
+           (SELECT count(*) FROM asset WHERE deleted_at IS NULL AND taken_at > now() + interval '1 day')::int AS future_dated,
            (SELECT max(finished_at) FROM scan_run) AS last_scan_at,
            (SELECT count(*) FROM job_error WHERE created_at > now() - interval '24 hours')::int AS errors24h,
            last.added AS last_added, last.changed AS last_changed, last.deleted AS last_deleted
@@ -111,6 +119,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
             }
           : null,
         errors24h: row.errors24h,
+        futureDated: row.future_dated,
       };
       return reply.send(body);
     } catch (error) {
@@ -733,6 +742,11 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
       if (folderIds) {
         values.push(folderIds);
         where.push(`folder_id = ANY($${values.length}::bigint[])`);
+      }
+      const since = sinceDate(query);
+      if (since) {
+        values.push(since);
+        where.push(`taken_at >= $${values.length}`);
       }
       const { rows } = await deps.pool.query<{ key: string; count: number }>(
         `SELECT to_char(taken_at AT TIME ZONE $1, 'YYYY-MM') AS key, count(*)::int AS count

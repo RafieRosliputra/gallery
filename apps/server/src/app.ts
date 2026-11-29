@@ -73,7 +73,13 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const timezone = options.timezone ?? 'Asia/Kuala_Lumpur';
 
   registerAuthRoutes(app, auth);
-  registerPublicRoutes(app, { pool: options.pool, auth, thumbBase, timezone });
+  registerPublicRoutes(app, {
+    pool: options.pool,
+    auth,
+    thumbBase,
+    timezone,
+    ...(options.enqueueUrgentThumbs ? { enqueueUrgentThumbs: options.enqueueUrgentThumbs } : {}),
+  });
   registerOriginalRoutes(app, {
     pool: options.pool,
     auth,

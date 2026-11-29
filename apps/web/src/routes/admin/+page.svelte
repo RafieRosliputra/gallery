@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { base } from '$app/paths';
   import { onMount } from 'svelte';
   import type { AdminBucketsResponse, AdminStatusView, Asset, BucketRef } from '$lib/api/models';
   import { api } from '$lib/api/client';
@@ -14,6 +15,9 @@
   let notice = $state('');
   let busy = $state(false);
   let viewerId = $state<string | null>(null);
+  // Default: only the last 60 days (what clients still look at). "All" loads everything.
+  const RECENT_DAYS = 60;
+  let range = $state<'recent' | 'all'>('recent');
 
 
   const visible = $derived(
@@ -46,12 +50,14 @@
 
   async function load() {
     try {
-      const [nextStatus, nextBuckets] = await Promise.all([api.getAdminStatus(), api.getAdminBuckets('date')]);
+      const since = range === 'recent' ? RECENT_DAYS : undefined;
+      const [nextStatus, nextBuckets] = await Promise.all([api.getAdminStatus(), api.getAdminBuckets('date', since)]);
       status = nextStatus;
       bucketData = nextBuckets;
+      days = {};
       const pages = await Promise.all(
         nextBuckets.buckets.map(async (bucket: BucketRef) => {
-          const page = await api.getBucket(bucket.key, { limit: 48 });
+          const page = await api.getBucket(bucket.key, { limit: 48, since });
           return [bucket.key, page.items] as const;
         })
       );
@@ -60,6 +66,12 @@
       console.error('timeline failed', error);
       notice = 'Could not load the timeline.';
     }
+  }
+
+  function setRange(next: 'recent' | 'all') {
+    if (range === next) return;
+    range = next;
+    void load();
   }
 
   async function rescan() {
@@ -93,6 +105,10 @@
     <a href="/s/admin" class="on" aria-current="page">Date</a>
     <a href="/s/admin/folders">Folder</a>
   </div>
+  <div role="group" aria-label="Range" class="segmented">
+    <button type="button" class:on={range === 'recent'} aria-pressed={range === 'recent'} onclick={() => setRange('recent')}>Last {RECENT_DAYS} days</button>
+    <button type="button" class:on={range === 'all'} aria-pressed={range === 'all'} onclick={() => setRange('all')}>All</button>
+  </div>
   <label class="search">
     <Icon name="search" size={16} />
     <input type="search" aria-label="Search" placeholder="Search file name or date" bind:value={query} />
@@ -111,6 +127,12 @@
 
 {#if notice}
   <p class="notice" role="status">{notice}</p>
+{/if}
+{#if status?.futureDated}
+  <p class="notice warn" role="status">
+    {formatCount(status.futureDated)} photos have a date in the future (wrong camera clock).
+    <a href={`${base}/admin/dates`}>Fix dates</a>
+  </p>
 {/if}
 
 <div class="body">
@@ -135,7 +157,9 @@
         {/if}
       </section>
     {:else}
-      <p class="empty">No days match your search.</p>
+      <p class="empty">
+        {query.trim() ? 'No days match your search.' : range === 'recent' ? `No photos in the last ${RECENT_DAYS} days.` : 'No photos yet.'}
+      </p>
     {/each}
   </div>
 
@@ -178,14 +202,18 @@
     padding: 3px;
   }
 
-  .segmented a {
+  .segmented a,
+  .segmented button {
+    border: 0;
+    background: transparent;
     padding: 8px 16px;
     border-radius: 4px;
     color: var(--steel);
     font-size: 14px;
   }
 
-  .segmented a.on {
+  .segmented a.on,
+  .segmented button.on {
     background: #fff;
     color: var(--graphite);
     font-weight: 600;
@@ -251,6 +279,17 @@
     height: 8px;
     border-radius: 4px;
     background: var(--teal-ink);
+  }
+
+  .notice.warn {
+    background: #fbefd9;
+    color: #6b4a10;
+  }
+
+  .notice a {
+    font-weight: 600;
+    text-decoration: underline;
+    color: inherit;
   }
 
   .notice {

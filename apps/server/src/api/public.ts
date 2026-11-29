@@ -10,7 +10,7 @@ import type {
   ResolveResponse,
 } from '@gallery/shared';
 import { optionalAdmin, type AuthDeps } from '../auth/routes.js';
-import { bodyRecord, NOT_FOUND_MESSAGE, parseBigIntId, parseLimit, sendError } from './http.js';
+import { bodyRecord, NOT_FOUND_MESSAGE, parseBigIntId, parseLimit, sendError, sinceDate } from './http.js';
 import { decodeAssetCursor, fetchAssetPage } from './assets-query.js';
 import { findAlbumBySlug, findClientBySlug, findAssetFile, albumFolderIds, type AlbumRecord } from './repository.js';
 import { toAssetItem } from './rows.js';
@@ -21,6 +21,25 @@ export interface PublicApiDeps {
   auth: AuthDeps;
   thumbBase: string;
   timezone: string;
+  /** Queue thumbnails ahead of the backlog (old photos are made on demand). */
+  enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
+}
+
+/**
+ * Old photos get no thumbnail up front (see jobs/recency.ts). When a page of
+ * them is opened, queue the missing ones now; the grid retries the images.
+ * At most once per 15 minutes per photo, and never for files that keep failing.
+ */
+export async function requestMissingThumbs(deps: PublicApiDeps, assetIds: string[]): Promise<number> {
+  if (!deps.enqueueUrgentThumbs || assetIds.length === 0) return 0;
+  const { rows } = await deps.pool.query<{ id: string }>(
+    `UPDATE asset SET thumb_queued_at = now()
+     WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL AND thumb_ok = false AND thumb_attempts < 5
+       AND (thumb_queued_at IS NULL OR thumb_queued_at < now() - interval '15 minutes')
+     RETURNING id::text AS id`,
+    [assetIds],
+  );
+  return rows.length > 0 ? deps.enqueueUrgentThumbs(rows.map((row) => row.id)) : 0;
 }
 
 const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -130,6 +149,8 @@ export function registerPublicRoutes(app: FastifyInstance, deps: PublicApiDeps):
       return card;
     });
 
+    await requestMissingThumbs(deps, albums.flatMap((album) => (album.cover ? [album.cover.id] : []))).catch(() => 0);
+
     const body: ClientResponse = {
       client: { id: client.id, name: client.name, slug: client.slug, description: client.description },
       albums,
@@ -183,6 +204,9 @@ export function registerPublicRoutes(app: FastifyInstance, deps: PublicApiDeps):
       folderId,
     });
     if (view === 'not_found') return sendError(reply, 404, 'not_found', NOT_FOUND_MESSAGE);
+    await requestMissingThumbs(deps, view.folders.flatMap((folder) => (folder.cover ? [folder.cover.id] : []))).catch(
+      () => 0,
+    );
     return reply.header('Cache-Control', 'no-store').send(view);
   });
 
@@ -259,11 +283,23 @@ export function registerPublicRoutes(app: FastifyInstance, deps: PublicApiDeps):
       ...(album ? { albumSlug: album.slug } : {}),
       // Inside an album, a folder lists its photos in the album's chosen order.
       ...(album && folderKey ? { order: album.sort } : {}),
+      ...(admin && !album ? sinceOption(request.query) : {}),
     });
+
+    try {
+      await requestMissingThumbs(deps, page.assets.map((asset) => asset.id));
+    } catch (error) {
+      request.log.warn({ err: error }, 'on-demand thumbnails: queue failed');
+    }
 
     const body: BucketResponse = { assets: page.assets, nextCursor: page.nextCursor };
     return reply.header('Cache-Control', 'no-store').send(body);
   });
+}
+
+function sinceOption(query: unknown): { since?: Date } {
+  const since = sinceDate(query);
+  return since ? { since } : {};
 }
 
 function recordValue(query: unknown, key: string): unknown {

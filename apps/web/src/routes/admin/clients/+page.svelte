@@ -4,7 +4,7 @@
   import type { AdminClient } from '$lib/api/models';
   import { api } from '$lib/api/client';
   import { copyText } from '$lib/clipboard';
-  import { formatCount, formatShortDate } from '$lib/format';
+  import { formatCount } from '$lib/format';
 
   let clients = $state<AdminClient[]>([]);
   let error = $state('');
@@ -68,30 +68,6 @@
     window.setTimeout(() => (copied = ''), 3000);
   }
 
-  async function removeAlbum(client: AdminClient, album: AdminClient['albums'][number]) {
-    const ok = window.confirm(
-      `Delete album "${album.title}"?\n\nThe link /s/${album.slug} will stop working. Photos in the folder are NOT deleted.`
-    );
-    if (!ok) return;
-    try {
-      await api.deleteAlbum(album.id);
-      clients = clients.map((candidate) =>
-        candidate.id === client.id
-          ? {
-              ...candidate,
-              albumCount: candidate.albumCount - 1,
-              assetCount: candidate.assetCount - album.assetCount,
-              albums: candidate.albums.filter((item) => item.id !== album.id)
-            }
-          : candidate
-      );
-      copied = `Album ${album.title} deleted.`;
-    } catch (cause) {
-      copied = cause instanceof Error ? `Delete failed: ${cause.message}` : 'Delete failed.';
-    }
-    window.setTimeout(() => (copied = ''), 3000);
-  }
-
   async function createClient(event: SubmitEvent) {
     event.preventDefault();
     if (creating) return;
@@ -124,7 +100,7 @@
 <header class="head">
   <div class="titles">
     <h1>Clients</h1>
-    <span>1 client = 1 portal link with every event they booked. Open “Manage albums” and tick folders — each ticked folder is an album with its own share link.</span>
+    <span>Click a client to see and manage their albums. “Copy link” copies the portal link to send to the client.</span>
   </div>
   <button type="button" class="new" aria-expanded={adding} onclick={() => (adding = !adding)}>+ New client</button>
 </header>
@@ -146,72 +122,28 @@
 {/if}
 {#if copied}<p class="toast" role="status">{copied}</p>{/if}
 
-{#each clients as client (client.id)}
-  <section class="client">
-    <div class="client-head">
-      <div class="who">
-        <h2><a class="client-link" href={`${base}/admin/clients/${client.id}`}>{client.name}</a></h2>
-        <span class="portal">
-          Portal: <strong>johorstudio.com/s/<em>{client.slug}</em></strong> · {client.albumCount} {client.albumCount === 1 ? 'album' : 'albums'} · {formatCount(client.assetCount)} photos
-        </span>
-      </div>
-      <div class="client-actions">
-        <button type="button" class="ghost" onclick={() => copy(`Portal link for ${client.name}`, `/s/${client.slug}`)}>Copy portal link</button>
-        <a class="ghost" href={`${base}/${client.slug}`}>Open</a>
-        <a class="dark" href={`${base}/admin/clients/${client.id}`}>Manage albums</a>
-        <button type="button" class="ghost danger" onclick={() => removeClient(client)}>Delete client</button>
-      </div>
-    </div>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Album (event)</th>
-            <th>Album link (to share)</th>
-            <th>Photos</th>
-            <th>Cameras</th>
-            <th>Download</th>
-            <th aria-label="Actions"></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each client.albums as album (album.id)}
-            <tr>
-              <td class="album-title">{album.title}{#if album.takenAt}<span class="event-date">{formatShortDate(album.takenAt)}</span>{/if}</td>
-              <td class="nowrap">/s/<em>{album.slug}</em></td>
-              <td>{formatCount(album.assetCount)}</td>
-              <td class="muted">{album.cameras.length > 1 ? album.cameras.join(', ') : album.cameras.length === 1 ? '1 camera' : '—'}</td>
-              <td>{album.allowDownload ? 'On' : 'Off'}</td>
-              <td>
-                <div class="row-actions">
-                  <button type="button" class="ghost small" onclick={() => copy(`Link ${album.title}`, `/s/${album.slug}`)}>Copy</button>
-                  <a class="ghost small" href={`${base}/admin/albums/${album.id}`}>Edit</a>
-                  <button type="button" class="ghost small danger" onclick={() => removeAlbum(client, album)}>Delete</button>
-                </div>
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </section>
-{:else}
-  {#if !loaded}<p class="loading" aria-busy="true">Loading clients…</p>
-  {:else if !error}<p class="loading">No clients yet. Press “+ New client” to start.</p>{/if}
-{/each}
+{#if clients.length > 0}
+  <ul class="list">
+    {#each clients as client (client.id)}
+      <li class="row">
+        <a class="name" href={`${base}/admin/clients/${client.id}`}>
+          <strong>{client.name}</strong>
+          <span class="meta">/s/<em>{client.slug}</em> · {client.albumCount} {client.albumCount === 1 ? 'album' : 'albums'} · {formatCount(client.assetCount)} photos</span>
+        </a>
+        <div class="row-actions">
+          <button type="button" class="dark" onclick={() => copy(`Link for ${client.name}`, `/s/${client.slug}`)}>Copy link</button>
+          <button type="button" class="ghost danger" aria-label={`Delete ${client.name}`} onclick={() => removeClient(client)}>Delete</button>
+        </div>
+      </li>
+    {/each}
+  </ul>
+{:else if !loaded}<p class="loading" aria-busy="true">Loading clients…</p>
+{:else if !error}<p class="loading">No clients yet. Press “+ New client” to start.</p>{/if}
 
 <style>
   .danger {
     color: #8a2a24 !important;
     border-color: #e3b4af !important;
-  }
-
-  .event-date {
-    display: block;
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--steel);
   }
 
   .head {
@@ -339,55 +271,69 @@
     color: var(--teal-ink);
   }
 
-  .client {
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     background: #fff;
     border: 1px solid var(--mist);
     border-radius: 6px;
     overflow: hidden;
   }
 
-  .client-head {
+  .row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
     gap: 12px;
-    padding: 16px 18px;
-    background: #fafbfb;
-    border-bottom: 1px solid var(--mist);
+    padding: 12px 16px;
+    border-top: 1px solid #eef1f1;
   }
 
-  .who {
+  .row:first-child {
+    border-top: 0;
+  }
+
+  .row:hover {
+    background: #fafbfb;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-  }
-
-  .who h2 {
-    font-size: 19px;
-    font-weight: 700;
-  }
-
-  .portal {
-    font-size: 14px;
-    color: var(--steel);
-  }
-
-  .portal strong {
+    gap: 3px;
     color: var(--graphite);
+    text-decoration: none;
   }
 
-  .portal em,
-  td em {
+  .name strong {
+    font-size: 16px;
+  }
+
+  .name:hover strong {
+    color: var(--teal-ink);
+    text-decoration: underline;
+  }
+
+  .meta {
+    font-size: 13px;
+    color: var(--steel);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .meta em {
     font-style: normal;
     color: var(--teal-ink);
     font-weight: 600;
   }
 
-  .client-actions {
+  .row-actions {
     display: flex;
     gap: 6px;
-    flex-wrap: wrap;
+    flex: none;
   }
 
   .ghost,
@@ -407,54 +353,10 @@
   }
 
   .dark {
-    background: var(--graphite);
+    border: 0;
+    background: var(--teal-ink);
     color: #fff;
-  }
-
-  .small {
-    height: 36px;
-  }
-
-  .table-wrap {
-    overflow-x: auto;
-  }
-
-  table {
-    width: 100%;
-    min-width: 760px;
-    border-collapse: collapse;
-    font-size: 14px;
-  }
-
-  th {
-    text-align: left;
-    color: var(--steel);
-    font-size: 13px;
     font-weight: 600;
-    padding: 10px 18px;
-  }
-
-  td {
-    padding: 12px 18px;
-    border-top: 1px solid #eef1f1;
-  }
-
-  .album-title {
-    font-weight: 600;
-  }
-
-  .nowrap {
-    white-space: nowrap;
-  }
-
-  .muted {
-    color: var(--steel);
-  }
-
-  .row-actions {
-    display: flex;
-    gap: 6px;
-    justify-content: flex-end;
   }
 
   .loading {

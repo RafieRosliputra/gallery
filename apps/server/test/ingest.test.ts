@@ -193,7 +193,8 @@ describe('ingest pipeline', () => {
       });
       expect(response.statusCode).toBe(200);
       const body = response.json();
-      expect(body).toMatchObject({ assets: 4, pendingThumbs: 4, errors24h: 0, r2Enabled: Boolean(r2) });
+      // two.webp has an old file time and no EXIF date: not counted (made on demand).
+      expect(body).toMatchObject({ assets: 4, pendingThumbs: 3, errors24h: 0, r2Enabled: Boolean(r2) });
       expect(body.lastScanAt).toEqual(expect.any(String));
     } finally {
       await app.close();
@@ -257,11 +258,12 @@ describe('ingest pipeline', () => {
     }
 
     await waitFor(async () => {
-      const pending = await pool.query<{ count: string }>(
-        'SELECT count(*) FROM asset WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false',
-      );
-      return Number(pending.rows[0]?.count ?? 0) === 0;
+      const done = await pool.query<{ r2_ok: boolean }>("SELECT r2_ok FROM asset WHERE path = 'root.jpg'");
+      return done.rows[0]?.r2_ok === true;
     });
+    // Only the last 60 days go to R2; the old file stays on the NAS.
+    const old = await pool.query<{ r2_ok: boolean }>("SELECT r2_ok FROM asset WHERE path LIKE '%two.webp'");
+    expect(old.rows[0]?.r2_ok).toBe(false);
 
     const client = s3Client(r2);
     const { rows } = await pool.query<AssetRow>(
