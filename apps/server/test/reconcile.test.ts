@@ -83,4 +83,24 @@ describe('reconciler re-feeds lost thumbnail jobs', () => {
     }
     expect(done).toBe(3);
   });
+
+  it('leaves old photos for on-demand thumbnails (only the last 30 days are automatic)', async () => {
+    const { rows } = await pool.query<{ id: string }>(
+      `INSERT INTO asset (path, folder_id, size, mtime, deriv_key, taken_at, mime)
+       SELECT 'Klien Demo/old.jpg', folder_id, 10, now() - interval '90 days',
+              'ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12', now() - interval '90 days', 'image/jpeg'
+       FROM asset LIMIT 1
+       RETURNING id::text AS id`,
+    );
+    await pool.query(`INSERT INTO asset (path, folder_id, size, mtime, deriv_key, taken_at, mime)
+       SELECT 'Klien Demo/badclock.jpg', folder_id, 10, now() - interval '90 days',
+              'cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34', now() + interval '300 days', 'image/jpeg'
+       FROM asset LIMIT 1`);
+    await reconcile({ pool, boss, r2Enabled: false });
+    const queued = await pool.query<{ path: string }>(
+      `SELECT path FROM asset WHERE path IN ('Klien Demo/old.jpg', 'Klien Demo/badclock.jpg') AND thumb_queued_at IS NOT NULL`,
+    );
+    expect(rows[0]?.id).toBeTruthy();
+    expect(queued.rows).toEqual([]);
+  });
 });

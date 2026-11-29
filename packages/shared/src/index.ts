@@ -44,6 +44,34 @@ export interface AdminStatusResponse {
   /** Counts from the last finished scan pass. */
   lastScan?: { finishedAt: string; added: number; changed: number; deleted: number } | null;
   errors24h: number;
+  /** Photos whose date taken is in the future (wrong camera clock). */
+  futureDated?: number;
+}
+
+/** A folder + camera whose photos carry a date in the future. */
+export interface DateIssueGroup {
+  folderId: string;
+  path: string;
+  camera: string | null;
+  count: number;
+  /** Earliest / latest date the camera wrote. */
+  first: string;
+  last: string;
+  /** Earliest / latest file time on the NAS. */
+  fileFirst: string;
+  fileLast: string;
+}
+
+export interface DateIssuesResponse {
+  groups: DateIssueGroup[];
+}
+
+/** file = use the file time; set = move the group so its first photo is `date` (order kept). */
+export interface DateFixRequest {
+  folderId: string;
+  camera: string | null;
+  mode: 'file' | 'set';
+  date?: string;
 }
 
 export interface AdminSessionResponse {

@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import type { PgBoss } from 'pg-boss';
 import { enqueueR2Uploads, enqueueThumbnails, QUEUE_R2, QUEUE_THUMB } from './boss.js';
+import { R2_RECENT_DAYS, recentSql, THUMB_RECENT_DAYS } from './recency.js';
 
 export interface ReconcileOptions {
   pool: Pool;
@@ -32,6 +33,7 @@ export async function pendingJobs(pool: Pool, queue: string): Promise<number> {
 
 /**
  * Feeds assets that still need work into the queues, newest photos first.
+ * Only recent photos (see recency.ts); older ones are made on demand.
  * Only refills when the queue is nearly empty, so a slow NAS never gets a backlog of
  * duplicate jobs; `*_queued_at` guards against re-queueing work that is still in flight.
  */
@@ -49,6 +51,7 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRes
          SELECT id FROM asset
          WHERE deleted_at IS NULL AND thumb_ok = false AND thumb_attempts < $1
            AND (thumb_queued_at IS NULL OR thumb_queued_at < now() - make_interval(mins => $2))
+           AND ${recentSql(THUMB_RECENT_DAYS)}
          ORDER BY taken_at DESC NULLS LAST, id
          LIMIT $3
          FOR UPDATE SKIP LOCKED)
@@ -65,6 +68,7 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRes
          SELECT id FROM asset
          WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false
            AND (r2_queued_at IS NULL OR r2_queued_at < now() - make_interval(mins => $1))
+           AND ${recentSql(R2_RECENT_DAYS)}
          ORDER BY id DESC
          LIMIT $2
          FOR UPDATE SKIP LOCKED)

@@ -14,6 +14,8 @@ import type {
   BucketSummary,
   ClientResponse,
   ClientSummary,
+  DateFixRequest,
+  DateIssuesResponse,
   ResolveResponse
 } from '@gallery/shared';
 import type {
@@ -324,14 +326,15 @@ export const api = {
 
   async getBucket(
     key: string,
-    options: { album?: string; cam?: string | null; cursor?: string | null; limit?: number } = {}
+    options: { album?: string; cam?: string | null; cursor?: string | null; limit?: number; since?: number } = {}
   ): Promise<BucketPageResponse> {
     const page = await request<BucketResponse>(
       `/bucket/${encodeURIComponent(key)}${query({
         album: options.album,
         cam: options.cam,
         cursor: options.cursor,
-        limit: options.limit
+        limit: options.limit,
+        since: options.since
       })}`
     );
     return { items: page.assets.map(toAsset), nextCursor: page.nextCursor };
@@ -464,6 +467,14 @@ export const api = {
 
   forceAlbumThumbs(id: string): Promise<{ queued: number }> {
     return request<{ queued: number }>(`/admin/albums/${encodeURIComponent(id)}/thumbs`, { method: 'POST' });
+  },
+
+  getDateIssues() {
+    return request<DateIssuesResponse>('/admin/dates');
+  },
+
+  fixDates(fix: DateFixRequest) {
+    return request<{ fixed: number }>('/admin/dates/fix', { method: 'POST', body: JSON.stringify(fix) });
   },
 
   async deleteAlbum(id: string): Promise<void> {
@@ -649,8 +660,8 @@ export const api = {
     };
   },
 
-  async getAdminBuckets(mode: 'date' | 'folder'): Promise<AdminBucketsResponse> {
-    const response = await request<{ buckets: BucketSummary[] }>(`/admin/buckets${query({ mode })}`);
+  async getAdminBuckets(mode: 'date' | 'folder', since?: number): Promise<AdminBucketsResponse> {
+    const response = await request<{ buckets: BucketSummary[] }>(`/admin/buckets${query({ mode, since })}`);
     return { buckets: response.buckets.map(toBucket) };
   },
 

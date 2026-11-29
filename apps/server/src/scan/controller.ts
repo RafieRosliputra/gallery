@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import type { PgBoss } from 'pg-boss';
 import { enqueueThumbnails } from '../jobs/boss.js';
+import { recentSql, THUMB_RECENT_DAYS } from '../jobs/recency.js';
 import { scanLibrary } from './scanner.js';
 
 export interface ScanControllerOptions {
@@ -38,11 +39,14 @@ export function createScanController(options: ScanControllerOptions): ScanContro
         dataDir: options.dataDir,
         excludeDirectories: options.excludeDirectories,
         onAssetsChanged: async (assetIds) => {
-          await enqueueThumbnails(options.boss, assetIds);
-          // Tell the reconciler these are already queued.
-          await options.pool.query('UPDATE asset SET thumb_queued_at = now() WHERE id = ANY($1::bigint[])', [
-            assetIds,
-          ]);
+          // Only recent photos get thumbnails now; older ones are made when opened.
+          const { rows } = await options.pool.query<{ id: string }>(
+            `UPDATE asset SET thumb_queued_at = now()
+             WHERE id = ANY($1::bigint[]) AND ${recentSql(THUMB_RECENT_DAYS)}
+             RETURNING id::text AS id`,
+            [assetIds],
+          );
+          if (rows.length > 0) await enqueueThumbnails(options.boss, rows.map((row) => row.id));
         },
         ...(options.logger ? { logger: options.logger } : {}),
       });

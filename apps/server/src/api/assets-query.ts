@@ -27,6 +27,8 @@ export interface AssetPageOptions {
   ids?: string[];
   /** Defaults to taken_desc. */
   order?: AssetOrder;
+  /** Only photos taken on/after this instant (admin "last N days" timeline). */
+  since?: Date;
 }
 
 export interface AssetPage {
@@ -90,6 +92,11 @@ export async function fetchAssetPage(options: AssetPageOptions): Promise<AssetPa
   if (options.ids) {
     values.push(options.ids);
     where.push(`id = ANY($${values.length}::bigint[])`);
+  }
+
+  if (options.since) {
+    values.push(options.since);
+    where.push(`taken_at >= $${values.length}`);
   }
 
   const directFolder = folderKey(options.key);

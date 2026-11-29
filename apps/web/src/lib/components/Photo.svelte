@@ -18,8 +18,28 @@
 
   let loaded = $state(false);
   let failed = $state(false);
+  // Old photos get their thumbnail made when first opened: retry a few times
+  // while the server makes it (about a minute in all), then give up quietly.
+  const RETRY_DELAYS_MS = [4000, 6000, 8000, 12000, 15000, 20000];
+  let attempt = $state(0);
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const src = $derived(mode === 'preview' ? asset.previewUrl : asset.thumbUrl);
+  const baseSrc = $derived(mode === 'preview' ? asset.previewUrl : asset.thumbUrl);
+  const src = $derived(attempt === 0 ? baseSrc : `${baseSrc}${baseSrc.includes('?') ? '&' : '?'}r=${attempt}`);
+
+  $effect(() => {
+    void baseSrc;
+    return () => clearTimeout(retryTimer);
+  });
+
+  function onError() {
+    const delay = RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) {
+      failed = true;
+      return;
+    }
+    retryTimer = setTimeout(() => (attempt += 1), delay);
+  }
 
   const placeholder = $derived.by(() => {
     if (!asset.thumbhash) return null;
@@ -56,7 +76,7 @@
       decoding="async"
       draggable="false"
       onload={() => (loaded = true)}
-      onerror={() => (failed = true)}
+      onerror={onError}
     />
   {/if}
 </div>

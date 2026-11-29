@@ -584,6 +584,56 @@ describe('public and admin API', () => {
     expect(bucket.json().assets.map((asset: { name: string }) => asset.name).sort()).toEqual(['a1.jpg', 'a2.jpg']);
   });
 
+  it('lists photos dated in the future and fixes them by file time or a chosen date', async () => {
+    const insert = async (name: string, taken: string, mtime: string) =>
+      pool.query(
+        `INSERT INTO asset (path, folder_id, camera, size, mtime, deriv_key, taken_at, mime, thumb_ok)
+         VALUES ($1, $2, 'BADCAM', 10, $3, md5($1) || 'abcdefab', $4, 'image/jpeg', true)`,
+        [`Klien Demo/Album A/${name}`, ids.albumA, mtime, taken],
+      );
+    await insert('clock-1.jpg', '2099-08-01T10:00:00Z', '2024-06-02T09:00:00Z');
+    await insert('clock-2.jpg', '2099-08-01T10:05:00Z', '2024-06-02T09:06:00Z');
+    const headers = { cookie: ids.adminCookie };
+
+    const list = await app.inject({ method: 'GET', url: '/s/api/admin/dates', headers });
+    expect(list.statusCode).toBe(200);
+    const group = list.json().groups.find((entry: { camera: string }) => entry.camera === 'BADCAM');
+    expect(group).toMatchObject({ folderId: ids.albumA, count: 2, first: '2099-08-01T10:00:00.000Z' });
+
+    expect((await app.inject({ method: 'GET', url: '/s/api/admin/dates' })).statusCode).toBe(401);
+    const future = await app.inject({
+      method: 'POST',
+      url: '/s/api/admin/dates/fix',
+      headers,
+      payload: { folderId: ids.albumA, camera: 'BADCAM', mode: 'set', date: '2099-01-01T00:00:00Z' },
+    });
+    expect(future.statusCode).toBe(400);
+
+    const set = await app.inject({
+      method: 'POST',
+      url: '/s/api/admin/dates/fix',
+      headers,
+      payload: { folderId: ids.albumA, camera: 'BADCAM', mode: 'set', date: '2024-06-01T08:00:00Z' },
+    });
+    expect(set.json()).toEqual({ fixed: 2 });
+    const { rows } = await pool.query<{ taken_at: Date; taken_at_original: Date; taken_at_fixed: boolean }>(
+      `SELECT taken_at, taken_at_original, taken_at_fixed FROM asset WHERE camera = 'BADCAM' ORDER BY path`,
+    );
+    expect(rows.map((row) => row.taken_at.toISOString())).toEqual(['2024-06-01T08:00:00.000Z', '2024-06-01T08:05:00.000Z']);
+    expect(rows.every((row) => row.taken_at_fixed)).toBe(true);
+    expect(rows[0]?.taken_at_original.toISOString()).toBe('2099-08-01T10:00:00.000Z');
+
+    // Nothing left in the future, so "file time" now changes nothing.
+    const file = await app.inject({
+      method: 'POST',
+      url: '/s/api/admin/dates/fix',
+      headers,
+      payload: { folderId: ids.albumA, camera: 'BADCAM', mode: 'file' },
+    });
+    expect(file.json()).toEqual({ fixed: 0 });
+    await pool.query(`DELETE FROM asset WHERE camera = 'BADCAM'`);
+  });
+
   it('orders folder photos by file name by default and by time when the album says so', async () => {
     const extra = await pool.query<{ id: string }>(
       `INSERT INTO asset (path, folder_id, size, mtime, deriv_key, taken_at, mime, thumb_ok)

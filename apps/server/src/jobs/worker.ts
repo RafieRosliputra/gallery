@@ -4,6 +4,7 @@ import type { PgBoss } from 'pg-boss';
 import type { R2Uploader } from '../r2/uploader.js';
 import { createBoss, enqueueR2Upload, ensureQueues, QUEUE_R2, QUEUE_THUMB } from './boss.js';
 import { recordJobError } from './errors.js';
+import { R2_RECENT_DAYS, recentSql } from './recency.js';
 import { processThumbJob } from './thumb.js';
 
 export interface WorkerOptions {
@@ -47,8 +48,12 @@ export async function startWorker(options: WorkerOptions): Promise<PgBoss> {
         assetId: job.data.assetId,
       });
       if (result && options.uploader) {
-        await enqueueR2Upload(boss, job.data.assetId);
-        await options.pool.query('UPDATE asset SET r2_queued_at = now() WHERE id = $1', [job.data.assetId]);
+        // Old photos made on demand stay on the NAS (Worker falls back to it).
+        const { rowCount } = await options.pool.query(
+          `UPDATE asset SET r2_queued_at = now() WHERE id = $1 AND ${recentSql(R2_RECENT_DAYS)}`,
+          [job.data.assetId],
+        );
+        if (rowCount) await enqueueR2Upload(boss, job.data.assetId);
       }
     },
   );
