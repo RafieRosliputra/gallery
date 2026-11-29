@@ -238,7 +238,7 @@
         {#each albums as album (album.id)}
           <div class="album">
             <div class="album-head">
-              <strong>{album.title}</strong>
+              <a class="album-name" href={`${base}/${album.slug}`} target="_blank" rel="noopener" title="Open album"><strong>{album.title}</strong></a>
               <span class="muted">{`${formatCount(album.count)} photos${hiddenCount(album) > 0 ? ` · ${hiddenCount(album)} hidden` : ''}`}</span>
             </div>
             <span class="link">/s/{album.slug}</span>
@@ -389,6 +389,14 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .album-name {
+    color: var(--graphite);
+    text-decoration: none;
+  }
+  .album-name:hover strong {
+    color: var(--teal-ink);
+    text-decoration: underline;
   }
   .album-head {
     display: flex;
