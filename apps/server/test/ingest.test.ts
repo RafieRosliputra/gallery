@@ -232,15 +232,15 @@ describe('ingest pipeline', () => {
       expect(grid.format).toBe('webp');
       expect(grid.height).toBe(300);
       expect(preview.format).toBe('webp');
-      expect(Math.max(preview.width ?? 0, preview.height ?? 0)).toBeLessThanOrEqual(1600);
+      expect(Math.max(preview.width ?? 0, preview.height ?? 0)).toBeLessThanOrEqual(500);
 
       if (row.path === 'Klien Demo/Cam 1/one.jpg') {
         // EXIF orientation 6: 1200x800 becomes 800x1200 before resizing.
         expect([grid.width, grid.height]).toEqual([200, 300]);
-        expect([preview.width, preview.height]).toEqual([800, 1200]);
+        expect([preview.width, preview.height]).toEqual([333, 500]);
       }
       if (row.path === 'Klien Demo/cam 2/three.jpeg') {
-        expect([preview.width, preview.height]).toEqual([1600, 900]);
+        expect([preview.width, preview.height]).toEqual([500, 281]);
       }
     }
 
