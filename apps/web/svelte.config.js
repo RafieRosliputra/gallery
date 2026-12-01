@@ -27,14 +27,15 @@ const config = {
       mode: 'hash',
       directives: {
         'default-src': ['self'],
-        'script-src': ['self'],
+        // Umami analytics (self-hosted): script + beacon to ana.johorstudio.com.
+        'script-src': ['self', 'https://ana.johorstudio.com'],
         'style-src': ['self'],
         // Svelte `style:` directives (row heights, tile widths, thumbhash colours) are
         // style ATTRIBUTES; allowing those cannot run script. <style> elements stay 'self'.
         'style-src-attr': ['unsafe-inline'],
         'font-src': ['self'],
         'img-src': ['self', 'data:', 'blob:', 'https://cdn.johorstudio.com'],
-        'connect-src': ['self'],
+        'connect-src': ['self', 'https://ana.johorstudio.com'],
         'worker-src': ['self'],
         'object-src': ['none'],
         'base-uri': ['self'],
