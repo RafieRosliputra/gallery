@@ -56,7 +56,7 @@ export interface Config {
   /** R2_KEY_SALT: secret for original object keys (`o/<hmac>.<ext>`); unset = originals stay on the NAS. */
   r2KeySalt?: string;
   purge?: PurgeConfig;
-  /** SCAN_WATCH: watch the source folders and scan ~10 s after a change (default on). */
+  /** SCAN_WATCH: watch hot album folders and scan ~10 s after a change (default on). */
   scanWatch: boolean;
   /** IANA zone used for month/folder buckets. */
   timezone: string;
