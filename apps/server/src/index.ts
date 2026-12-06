@@ -10,6 +10,7 @@ import {
   URGENT_PRIORITY,
 } from './jobs/boss.js';
 import { createScanController, type ScanController } from './scan/controller.js';
+import { watchSource } from './scan/watch.js';
 
 const config = loadConfig();
 const pool = new Pool({
@@ -54,6 +55,7 @@ const app = buildApp({
   webDir: config.webDir,
   thumbBase: config.thumbBase,
   ...(config.cdnBase ? { cdnBase: config.cdnBase } : {}),
+  r2Originals: Boolean(config.r2KeySalt && config.r2Mode !== 'off'),
   timezone: config.timezone,
   r2Enabled: config.r2Mode !== 'off',
   excludeDirectories: config.scanExclude,
@@ -71,8 +73,19 @@ if (scan && config.scanIntervalMin > 0) {
   app.log.info(`periodic scan: every ${config.scanIntervalMin} min`);
 }
 
+let stopWatch: () => void = () => undefined;
+if (scan && config.scanWatch && config.sourceRoot) {
+  const controller = scan;
+  stopWatch = watchSource({
+    roots: [config.sourceRoot, ...config.sourceMounts.map((mount) => mount.root)],
+    trigger: () => controller.trigger(),
+    logger: { info: (message) => app.log.info(message), error: (message) => app.log.error(message) },
+  });
+}
+
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'shutting down');
+  stopWatch();
   scan?.stop();
   await app.close();
   await boss?.stop({ graceful: false }).catch(() => undefined);

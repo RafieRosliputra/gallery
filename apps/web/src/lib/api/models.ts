@@ -21,6 +21,8 @@ export interface Asset {
   takenAt: string | null;
   camera: string | null;
   original?: string;
+  /** CDN copy of the original while it is cached in R2 (no Worker, no NAS). */
+  originalCdn?: string;
   /** File name with extension. */
   name?: string;
 }

@@ -1,15 +1,21 @@
 // johorstudio-gallery edge worker — route johorstudio.com/s and johorstudio.com/s/*
 // - GET /s/t/<key>/<size>.webp → R2 (immutable), fallback to origin
-// - PUT /s/_r2/<key>           → R2 write, requires X-Upload-Secret
+// - PUT /s/_r2/<key>           → R2 write (derivative or original), requires X-Upload-Secret
+// - POST /s/_r2/_delete         → R2 delete {keys} + CDN purge, requires X-Upload-Secret
 // - everything else            → origin app on tnas via Workers VPC (Cloudflare Tunnel), never public
 //
-// Secrets (wrangler secret put, never committed): UPLOAD_SECRET, ORIGIN_SECRET.
+// Secrets (wrangler secret put, never committed): UPLOAD_SECRET, ORIGIN_SECRET,
+// CF_PURGE_TOKEN (optional; Zone > Cache Purge only). Vars: CDN_BASE, CF_ZONE_ID.
 // No public origin hostname exists; ORIGIN is a Workers VPC service binding.
 export interface Env {
   ORIGIN: { fetch: typeof fetch };
   GALLERY: R2Bucket;
   UPLOAD_SECRET: string;
   ORIGIN_SECRET: string;
+  /** Public R2 domain, e.g. https://cdn.johorstudio.com (purge URLs). */
+  CDN_BASE?: string;
+  CF_ZONE_ID?: string;
+  CF_PURGE_TOKEN?: string;
 }
 
 const ORIGIN_BASE = 'http://app:3000';
@@ -17,7 +23,15 @@ const enc = new TextEncoder();
 const DERIVATIVE_KEY = /^t\/[a-f0-9]{40}\/(300|1600)\.webp$/;
 const UPLOAD_PATH = '/s/_r2/';
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+/** Originals: `o/<hmac 40 hex>.<ext>` (apps/server/src/r2/uploader.ts originalKey). */
+const ORIGINAL_KEY = /^o\/[a-f0-9]{40}\.[a-z0-9]{1,5}$/;
+/** Workers Paid accepts 100 MB request bodies; keep a margin. */
+const MAX_ORIGINAL_BYTES = 95 * 1024 * 1024;
+const DELETE_PATH = '/s/_r2/_delete';
+const MAX_DELETE_KEYS = 1000;
+const PURGE_BATCH = 30;
 const THUMB_PATH = '/s/t/';
+const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 function safeEqual(a: string, b: string): boolean {
   const x = enc.encode(a);
@@ -50,18 +64,91 @@ async function toOrigin(req: Request, env: Env, url: URL): Promise<Response> {
   return out;
 }
 
+/** Original photo: streamed to R2 (known Content-Length), downloaded as attachment. */
+async function putOriginal(req: Request, env: Env, key: string): Promise<Response> {
+  const length = Number(req.headers.get('content-length') ?? '');
+  if (!Number.isInteger(length) || length <= 0) return text('length required', 411);
+  if (length > MAX_ORIGINAL_BYTES) return text('payload too large', 413);
+  const contentType = req.headers.get('content-type') ?? '';
+  if (!/^image\/[a-z0-9.+-]+$/i.test(contentType)) return text('bad content type', 415);
+  const disposition = req.headers.get('content-disposition') ?? '';
+  if (!disposition.startsWith('attachment;') || disposition.length > 600 || /[\r\n]/.test(disposition)) {
+    return text('bad content disposition', 400);
+  }
+  if (!req.body) return text('length required', 411);
+  try {
+    await env.GALLERY.put(key, req.body, {
+      httpMetadata: { contentType, contentDisposition: disposition, cacheControl: IMMUTABLE },
+    });
+  } catch {
+    return text('storan tidak dapat ditulis', 502);
+  }
+  return text('ok', 201);
+}
+
+/** Deletes keys from R2, then purges their CDN URLs (when a purge token is set). */
+async function deleteKeys(req: Request, env: Env): Promise<Response> {
+  let keys: unknown;
+  try {
+    keys = ((await req.json()) as { keys?: unknown }).keys;
+  } catch {
+    return text('bad json', 400);
+  }
+  if (
+    !Array.isArray(keys) ||
+    keys.length === 0 ||
+    keys.length > MAX_DELETE_KEYS ||
+    !keys.every((key) => typeof key === 'string' && (DERIVATIVE_KEY.test(key) || ORIGINAL_KEY.test(key)))
+  ) {
+    return text('bad keys', 400);
+  }
+  const list = keys as string[];
+  try {
+    await env.GALLERY.delete(list);
+  } catch {
+    return text('storan tidak dapat ditulis', 502);
+  }
+  let purged = false;
+  if (env.CF_PURGE_TOKEN && env.CF_ZONE_ID && env.CDN_BASE) {
+    const base = env.CDN_BASE.replace(/\/+$/, '');
+    purged = true;
+    for (let offset = 0; offset < list.length; offset += PURGE_BATCH) {
+      const files = list.slice(offset, offset + PURGE_BATCH).map((key) => `${base}/${key}`);
+      try {
+        const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/purge_cache`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${env.CF_PURGE_TOKEN}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files }),
+        });
+        if (!res.ok) purged = false;
+      } catch {
+        purged = false;
+      }
+    }
+  }
+  return new Response(JSON.stringify({ deleted: list.length, purged }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
 
     if (p.startsWith(UPLOAD_PATH)) {
-      if (req.method !== 'PUT') return text('method not allowed', 405);
       const supplied = req.headers.get('X-Upload-Secret') ?? '';
       if (!env.UPLOAD_SECRET || !safeEqual(supplied, env.UPLOAD_SECRET)) {
         return text('forbidden', 403);
       }
+      if (p === DELETE_PATH) {
+        if (req.method !== 'POST') return text('method not allowed', 405);
+        return deleteKeys(req, env);
+      }
+      if (req.method !== 'PUT') return text('method not allowed', 405);
       const key = p.slice(UPLOAD_PATH.length);
+      if (ORIGINAL_KEY.test(key)) return putOriginal(req, env, key);
       if (!DERIVATIVE_KEY.test(key)) return text('bad key', 400);
       const declaredLength = Number(req.headers.get('content-length') ?? '0');
       if (declaredLength > MAX_UPLOAD_BYTES) return text('payload too large', 413);
@@ -72,7 +159,7 @@ export default {
         await env.GALLERY.put(key, body, {
           httpMetadata: {
             contentType: 'image/webp',
-            cacheControl: 'public, max-age=31536000, immutable',
+            cacheControl: IMMUTABLE,
           },
         });
       } catch {
@@ -91,7 +178,7 @@ export default {
             obj.writeHttpMetadata(headers);
             headers.set('ETag', obj.httpEtag);
             headers.set('Content-Type', 'image/webp');
-            headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+            headers.set('Cache-Control', IMMUTABLE);
             return new Response(req.method === 'HEAD' ? null : obj.body, { headers });
           }
         } catch {

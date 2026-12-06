@@ -149,7 +149,7 @@
         <Icon name="heart" size={22} fill={isFav ? 'currentColor' : 'none'} />
       </button>
       {#if allowDownload && active}
-        <a class="icon-button" href={active.original ?? api.originalUrl(active.id, album.slug)} download aria-label="Download this photo" title="Download this photo">
+        <a class="icon-button" href={active.originalCdn ?? active.original ?? api.originalUrl(active.id, album.slug)} download aria-label="Download this photo" title="Download this photo">
           <Icon name="download" size={23} />
         </a>
       {/if}
@@ -165,7 +165,7 @@
       onstep={step}
       {onclose}
       ontap={() => (chrome = !chrome)}
-      originalUrl={(asset) => `${api.originalUrl(asset.id, album.slug)}&view=1`}
+      originalUrl={(asset) => asset.originalCdn ?? `${api.originalUrl(asset.id, album.slug)}&view=1`}
       onquality={(qid, value) => (quality = { id: qid, value })}
       label={`Photo ${index + 1} of ${formatCount(total)}`}
     />

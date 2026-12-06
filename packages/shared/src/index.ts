@@ -112,6 +112,12 @@ export interface AssetItem extends DerivativeUrls {
   mime: string;
   /** Only present on public endpoints that know the album scope. */
   original?: string;
+  /**
+   * CDN copy of the original (served with Content-Disposition: attachment),
+   * present while it is cached in R2. Prefer it over `original` for viewing
+   * and downloading: it never passes through the Worker or the NAS.
+   */
+  originalCdn?: string;
   /** File name with extension (no folders), e.g. `DSC01234.jpg`. */
   name?: string;
 }

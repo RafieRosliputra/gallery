@@ -1,5 +1,5 @@
 {
-  // Secrets (set with `wrangler secret put`, never committed): UPLOAD_SECRET, ORIGIN_SECRET
+  // Secrets (set with `wrangler secret put`, never committed): UPLOAD_SECRET, ORIGIN_SECRET, CF_PURGE_TOKEN
   "name": "johorstudio-gallery",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
@@ -11,6 +11,12 @@
   "vpc_services": [
     { "binding": "ORIGIN", "service_id": "01a20e58-7af7-7380-a4e8-0536af986045", "remote": true }
   ],
+  // Not secret: public CDN domain and zone id (purge target). The purge token is a
+  // secret: `npx wrangler secret put CF_PURGE_TOKEN` (Zone > Cache Purge only).
+  "vars": {
+    "CDN_BASE": "https://cdn.johorstudio.com",
+    "CF_ZONE_ID": "c4d48e74f6b87707eb60e787b80b9d06"
+  },
   "r2_buckets": [
     { "binding": "GALLERY", "bucket_name": "johorstudio-gallery" }
   ],

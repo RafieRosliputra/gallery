@@ -36,6 +36,8 @@ export interface AppOptions {
   enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
   /** Queue R2 pushes for photos shown without a live R2 copy. */
   enqueueR2Pushes?: (assetIds: string[]) => Promise<number>;
+  /** Originals are pushed to R2 (S3 mode + R2_KEY_SALT). */
+  r2Originals?: boolean;
 }
 
 export function buildApp(options: AppOptions): FastifyInstance {
@@ -86,6 +88,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     timezone,
     ...(options.enqueueUrgentThumbs ? { enqueueUrgentThumbs: options.enqueueUrgentThumbs } : {}),
     ...(options.enqueueR2Pushes ? { enqueueR2Pushes: options.enqueueR2Pushes } : {}),
+    r2Originals: options.r2Originals ?? false,
   });
   registerOriginalRoutes(app, {
     pool: options.pool,
