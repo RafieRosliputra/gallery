@@ -184,6 +184,84 @@ describe('worker R2 upload', () => {
   });
 });
 
+describe('worker originals and deletes', () => {
+  const ORIG = `o/${'b'.repeat(40)}.jpg`;
+  const disposition = `attachment; filename="DSC01.jpg"; filename*=UTF-8''DSC01.jpg`;
+
+  it('stores an original with attachment metadata', async () => {
+    const response = await dispatch(`https://johorstudio.com/s/_r2/${ORIG}`, {
+      method: 'PUT',
+      body: 'jpeg-bytes',
+      headers: {
+        'x-upload-secret': UPLOAD_SECRET,
+        'content-type': 'image/jpeg',
+        'content-length': '10',
+        'content-disposition': disposition,
+      },
+    });
+    expect(response.status).toBe(201);
+    const object = await (await mf.getR2Bucket('GALLERY')).get(ORIG);
+    expect(await object?.text()).toBe('jpeg-bytes');
+    expect(object?.httpMetadata).toMatchObject({
+      contentType: 'image/jpeg',
+      contentDisposition: disposition,
+      cacheControl: 'public, max-age=31536000, immutable',
+    });
+  });
+
+  it('rejects originals without auth, image type or attachment header', async () => {
+    const base = { method: 'PUT', body: 'x' } as const;
+    expect((await dispatch(`https://johorstudio.com/s/_r2/${ORIG}`, base)).status).toBe(403);
+    const auth = { 'x-upload-secret': UPLOAD_SECRET, 'content-length': '1' };
+    const html = await dispatch(`https://johorstudio.com/s/_r2/${ORIG}`, {
+      ...base,
+      headers: { ...auth, 'content-type': 'text/html', 'content-disposition': disposition },
+    });
+    expect(html.status).toBe(415);
+    const inline = await dispatch(`https://johorstudio.com/s/_r2/${ORIG}`, {
+      ...base,
+      headers: { ...auth, 'content-type': 'image/jpeg', 'content-disposition': 'inline' },
+    });
+    expect(inline.status).toBe(400);
+    const badKey = await dispatch('https://johorstudio.com/s/_r2/o/short.jpg', {
+      ...base,
+      headers: { ...auth, 'content-type': 'image/jpeg', 'content-disposition': disposition },
+    });
+    expect(badKey.status).toBe(400);
+  });
+
+  it('deletes keys (missing keys are fine) and validates the list', async () => {
+    const bucket = await mf.getR2Bucket('GALLERY');
+    await bucket.put(`t/${KEY}/300.webp`, 'a');
+    await bucket.put(ORIG, 'b');
+    const unauth = await dispatch('https://johorstudio.com/s/_r2/_delete', {
+      method: 'POST',
+      body: JSON.stringify({ keys: [ORIG] }),
+    });
+    expect(unauth.status).toBe(403);
+
+    const response = await dispatch('https://johorstudio.com/s/_r2/_delete', {
+      method: 'POST',
+      body: JSON.stringify({ keys: [`t/${KEY}/300.webp`, ORIG, `t/${'c'.repeat(40)}/1600.webp`] }),
+      headers: { 'x-upload-secret': UPLOAD_SECRET, 'content-type': 'application/json' },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deleted: 3, purged: false });
+    expect(await bucket.head(`t/${KEY}/300.webp`)).toBeNull();
+    expect(await bucket.head(ORIG)).toBeNull();
+
+    for (const keys of [[], ['not/a/key'], 'x', Array.from({ length: 1001 }, () => ORIG)]) {
+      const bad = await dispatch('https://johorstudio.com/s/_r2/_delete', {
+        method: 'POST',
+        body: JSON.stringify({ keys }),
+        headers: { 'x-upload-secret': UPLOAD_SECRET },
+      });
+      expect(bad.status).toBe(400);
+    }
+    expect(originCalls).toHaveLength(0);
+  });
+});
+
 describe('worker failure path', () => {
   it('returns the BM 502 page when the origin fetch rejects', async () => {
     const response = await worker.fetch(new Request('https://johorstudio.com/s/portal'), {

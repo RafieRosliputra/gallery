@@ -5,7 +5,11 @@ Live since 2026-11-25. Routes come from `wrangler.jsonc`:
 - `johorstudio.com/s` and `johorstudio.com/s/*`
 - `GET /s/t/<derivKey>/<size>.webp` → R2 (`GALLERY`) else origin (Fastify local
   fallback), immutable cache.
-- `PUT /s/_r2/<derivKey>/<size>.webp` → R2, requires `X-Upload-Secret`.
+- `PUT /s/_r2/t/<derivKey>/<size>.webp` → R2, requires `X-Upload-Secret`.
+- `PUT /s/_r2/o/<hmac>.<ext>` → original to R2 (streamed, ≤ 95 MB, attachment
+  header), requires `X-Upload-Secret`.
+- `POST /s/_r2/_delete {keys}` → R2 delete (≤ 1000) + CDN purge of
+  `CDN_BASE/<key>` when `CF_PURGE_TOKEN` is set, requires `X-Upload-Secret`.
 - everything else → origin through the Workers VPC binding `ORIGIN`
   (`app:3000` over the `johorstudio-gallery` tunnel), with `X-Origin-Secret`.
 
@@ -16,6 +20,7 @@ There is **no public origin hostname**. `ORIGIN` is a VPC service binding.
 ```sh
 npx wrangler secret put UPLOAD_SECRET   # must equal the NAS UPLOAD_SECRET
 npx wrangler secret put ORIGIN_SECRET   # must equal the NAS ORIGIN_SECRET
+npx wrangler secret put CF_PURGE_TOKEN  # optional: Zone > Cache Purge, johorstudio.com only
 ```
 
 ## Test

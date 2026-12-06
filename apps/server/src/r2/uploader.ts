@@ -12,6 +12,9 @@ export const R2_CONTENT_TYPE = 'image/webp';
 
 export { r2Key };
 
+/** Larger originals stay on the NAS (Worker request body limit is 100 MB). */
+export const MAX_ORIGINAL_BYTES = 95 * 1024 * 1024;
+
 export interface OriginalUpload {
   /** Absolute path of the source file (read-only). */
   file: string;
@@ -143,6 +146,48 @@ export function createWorkerUploader(config: WorkerUploadConfig): R2Uploader {
         keys.push(key);
       }
       return keys;
+    },
+
+    async uploadOriginal(original: OriginalUpload): Promise<void> {
+      // The Worker needs a known length to stream into R2; one original at a time.
+      const body = await readFile(original.file);
+      if (body.byteLength > MAX_ORIGINAL_BYTES) throw new Error(`original too large: ${body.byteLength} bytes`);
+      const response = await fetch(`${config.uploadUrl}/${original.key}`, {
+        method: 'PUT',
+        headers: {
+          'X-Upload-Secret': config.secret,
+          'Content-Type': original.mime,
+          'Content-Disposition': attachmentDisposition(original.filename),
+        },
+        body,
+        signal: AbortSignal.timeout(300_000),
+      });
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => '')).slice(0, 200);
+        throw new Error(`worker upload ${original.key} failed: ${response.status}${detail ? ` ${detail}` : ''}`);
+      }
+    },
+
+    async deleteKeys(keys: string[]): Promise<{ failed: { key: string; message: string }[] }> {
+      const failed: { key: string; message: string }[] = [];
+      for (let offset = 0; offset < keys.length; offset += 1000) {
+        const batch = keys.slice(offset, offset + 1000);
+        try {
+          const response = await fetch(`${config.uploadUrl}/_delete`, {
+            method: 'POST',
+            headers: { 'X-Upload-Secret': config.secret, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keys: batch }),
+            signal: AbortSignal.timeout(60_000),
+          });
+          if (!response.ok) {
+            const detail = (await response.text().catch(() => '')).slice(0, 200);
+            throw new Error(`worker delete failed: ${response.status}${detail ? ` ${detail}` : ''}`);
+          }
+        } catch (error) {
+          for (const key of batch) failed.push({ key, message: (error as Error).message });
+        }
+      }
+      return { failed };
     },
   };
 }

@@ -55,7 +55,7 @@ const app = buildApp({
   webDir: config.webDir,
   thumbBase: config.thumbBase,
   ...(config.cdnBase ? { cdnBase: config.cdnBase } : {}),
-  r2Originals: Boolean(config.r2KeySalt && config.r2Mode === 's3'),
+  r2Originals: Boolean(config.r2KeySalt && config.r2Mode !== 'off'),
   timezone: config.timezone,
   r2Enabled: config.r2Mode !== 'off',
   excludeDirectories: config.scanExclude,

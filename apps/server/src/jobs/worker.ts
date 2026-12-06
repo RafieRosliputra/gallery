@@ -1,9 +1,10 @@
+import { stat } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import type { Pool } from 'pg';
 import type { PgBoss } from 'pg-boss';
-import path from 'node:path';
 import { r2Key } from '../api/urls.js';
-import { originalKey, type R2Uploader } from '../r2/uploader.js';
+import { MAX_ORIGINAL_BYTES, originalKey, type R2Uploader } from '../r2/uploader.js';
 import { resolveInside } from '../scan/paths.js';
 import { createBoss, enqueueR2Upload, ensureQueues, QUEUE_R2, QUEUE_THUMB } from './boss.js';
 import { recordJobError } from './errors.js';
@@ -115,7 +116,10 @@ export async function processR2Job(options: R2JobOptions): Promise<void> {
   const asset = rows[0];
   if (!asset || !asset.thumb_ok) return;
 
-  const withOriginal = Boolean(options.r2KeySalt && uploader.uploadOriginal && asset.in_album);
+  const sourceFile = resolveInside(options.sourceRoot, asset.path);
+  const withOriginal =
+    Boolean(options.r2KeySalt && uploader.uploadOriginal && asset.in_album) &&
+    (await stat(sourceFile).then((info) => info.size <= MAX_ORIGINAL_BYTES).catch(() => false));
   const origKey = withOriginal ? originalKey(options.r2KeySalt ?? '', asset.deriv_key, asset.path) : null;
   const keys = [r2Key(asset.deriv_key, '300'), r2Key(asset.deriv_key, '1600'), ...(origKey ? [origKey] : [])];
 
@@ -127,7 +131,7 @@ export async function processR2Job(options: R2JobOptions): Promise<void> {
     await uploader.upload(asset.deriv_key, options.dataDir);
     if (origKey && uploader.uploadOriginal) {
       await uploader.uploadOriginal({
-        file: resolveInside(options.sourceRoot, asset.path),
+        file: sourceFile,
         key: origKey,
         mime: asset.mime,
         filename: path.posix.basename(asset.path),
