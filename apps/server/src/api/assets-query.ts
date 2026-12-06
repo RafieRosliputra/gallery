@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { AssetItem } from '@gallery/shared';
-import { toAssetItem, type AssetRow } from './rows.js';
+import { r2LiveSql, toAssetItem, type AssetRow } from './rows.js';
 
 /** Photo order: newest first (timeline), oldest first, or file name A→Z. */
 export type AssetOrder = 'taken_desc' | 'taken' | 'name';
@@ -22,6 +22,7 @@ export interface AssetPageOptions {
   cursor: AssetCursor | null;
   limit: number;
   thumbBase: string;
+  cdnBase?: string;
   albumSlug?: string;
   /** Optional explicit asset ids (ZIP favourites); capped by the caller. */
   ids?: string[];
@@ -135,7 +136,7 @@ export async function fetchAssetPage(options: AssetPageOptions): Promise<AssetPa
     order === 'name' ? 'path ASC, id ASC' : order === 'taken' ? 'taken_at ASC, id ASC' : 'taken_at DESC, id DESC';
 
   const { rows } = await options.pool.query<AssetRow & { path: string }>(
-    `SELECT id, deriv_key, w, h, taken_at, camera, thumbhash, mime, path
+    `SELECT id, deriv_key, w, h, taken_at, camera, thumbhash, mime, path, ${r2LiveSql()} AS r2_live
      FROM asset
      WHERE ${where.join(' AND ')}
      ORDER BY ${orderBy}
@@ -147,7 +148,7 @@ export async function fetchAssetPage(options: AssetPageOptions): Promise<AssetPa
   const pageRows = hasMore ? rows.slice(0, options.limit) : rows;
   const last = pageRows[pageRows.length - 1];
   return {
-    assets: pageRows.map((row) => toAssetItem(row, options.thumbBase, options.albumSlug)),
+    assets: pageRows.map((row) => toAssetItem(row, options.thumbBase, options.albumSlug, options.cdnBase)),
     nextCursor: hasMore && last ? encodeAssetCursor(last, order) : null,
   };
 }

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { Pool } from 'pg';
 import type { AlbumFolderCard, AlbumFolderResponse } from '@gallery/shared';
-import { toAssetItem, type AssetRow } from './rows.js';
+import { r2LiveSql, toAssetItem, type AssetRow } from './rows.js';
 
 /**
  * Folder navigation inside a public album. The album scope is a set of folders;
@@ -54,6 +54,7 @@ export async function albumFolderView(options: {
   albumId: string;
   albumSlug: string;
   thumbBase: string;
+  cdnBase?: string;
   folderId: string | null;
 }): Promise<AlbumFolderResult> {
   const { pool } = options;
@@ -81,7 +82,8 @@ export async function albumFolderView(options: {
   const withPhotos = rows.filter((row) => row.count > 0).map((row) => row.id);
   if (withPhotos.length > 0) {
     const covers = await pool.query<AssetRow & { folder_id: string }>(
-      `SELECT DISTINCT ON (folder_id) folder_id::text AS folder_id, id, deriv_key, w, h, taken_at, camera, thumbhash, mime
+      `SELECT DISTINCT ON (folder_id) folder_id::text AS folder_id, id, deriv_key, w, h, taken_at, camera, thumbhash, mime,
+              ${r2LiveSql()} AS r2_live
        FROM asset
        WHERE folder_id = ANY($1::bigint[]) AND deleted_at IS NULL
        ORDER BY folder_id, taken_at DESC NULLS LAST, id DESC`,
@@ -138,7 +140,7 @@ export async function albumFolderView(options: {
     id: node.id,
     name: node.name,
     count: node.total,
-    cover: node.cover ? toAssetItem(node.cover, options.thumbBase, options.albumSlug) : null,
+    cover: node.cover ? toAssetItem(node.cover, options.thumbBase, options.albumSlug, options.cdnBase) : null,
   });
 
   return {

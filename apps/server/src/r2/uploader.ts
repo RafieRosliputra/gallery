@@ -2,15 +2,13 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { R2Config, WorkerUploadConfig } from '../config.js';
+import { r2Key } from '../api/urls.js';
 import { derivativeDirectory } from '../thumbs/generate.js';
 
 export const R2_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 export const R2_CONTENT_TYPE = 'image/webp';
 
-/** R2 object key, matching SPEC § Storage: `t/<key>/<size>.webp`. */
-export function r2Key(derivKey: string, size: '300' | '1600'): string {
-  return `t/${derivKey}/${size}.webp`;
-}
+export { r2Key };
 
 export interface R2Uploader {
   upload(derivKey: string, dataDir: string): Promise<string[]>;

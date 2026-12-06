@@ -44,6 +44,8 @@ export interface Config {
   originSecret?: string;
   /** Prefix in front of `/<derivKey>/<size>.webp` in API responses. */
   thumbBase: string;
+  /** R2 public domain (CDN_BASE); assets with a live R2 copy get `<cdnBase>/t/<derivKey>/<size>.webp`. */
+  cdnBase?: string;
   /** IANA zone used for month/folder buckets. */
   timezone: string;
   r2Mode: R2Mode;
@@ -119,6 +121,22 @@ function parseThumbBase(raw: string | undefined): string {
   return value;
 }
 
+/** CDN_BASE: optional absolute http(s) origin of the R2 custom domain; empty = off. */
+export function parseCdnBase(raw: string | undefined): string | undefined {
+  const value = (raw?.trim() ?? '').replace(/\/+$/, '');
+  if (value === '') return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`CDN_BASE must be an absolute http(s) URL, got ${JSON.stringify(raw)}`);
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.search || url.hash) {
+    throw new Error(`CDN_BASE must be an absolute http(s) URL without query or hash, got ${JSON.stringify(raw)}`);
+  }
+  return value;
+}
+
 export function loadR2Mode(
   env: NodeJS.ProcessEnv,
   r2: R2Config | undefined,
@@ -179,6 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const r2 = loadR2Config(env);
   const r2Selection = loadR2Mode(env, r2);
   const originSecret = env.ORIGIN_SECRET?.trim();
+  const cdnBase = parseCdnBase(env.CDN_BASE);
 
   return {
     host: env.HOST ?? '0.0.0.0',
@@ -200,6 +219,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(r2Selection.r2 ? { r2: r2Selection.r2 } : {}),
     ...(r2Selection.workerUpload ? { workerUpload: r2Selection.workerUpload } : {}),
     ...(originSecret ? { originSecret } : {}),
+    ...(cdnBase ? { cdnBase } : {}),
   };
 }
 

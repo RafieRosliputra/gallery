@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { AssetItem } from '@gallery/shared';
-import { originalUrl, thumbUrl } from './urls.js';
+import { cdnUrl, originalUrl, thumbUrl, type DerivativeSize } from './urls.js';
 
 export interface AssetRow {
   id: string;
@@ -14,9 +14,19 @@ export interface AssetRow {
   mime: string;
   /** Source path; only its file name is exposed. */
   path?: string;
+  /** `r2_until > now()`: the R2 copy exists, so the CDN URL is safe to hand out. */
+  r2_live?: boolean | null;
 }
 
-export function toAssetItem(row: AssetRow, thumbBase: string, albumSlug?: string): AssetItem {
+/** SELECT expression for `AssetRow.r2_live` (pass the table alias if the query uses one). */
+export function r2LiveSql(alias = ''): string {
+  const a = alias ? `${alias}.` : '';
+  return `(${a}r2_until IS NOT NULL AND ${a}r2_until > now())`;
+}
+
+export function toAssetItem(row: AssetRow, thumbBase: string, albumSlug?: string, cdnBase?: string): AssetItem {
+  const url = (size: DerivativeSize): string =>
+    cdnBase && row.r2_live ? cdnUrl(cdnBase, row.deriv_key, size) : thumbUrl(thumbBase, row.deriv_key, size);
   const item: AssetItem = {
     id: row.id,
     w: row.w,
@@ -25,8 +35,8 @@ export function toAssetItem(row: AssetRow, thumbBase: string, albumSlug?: string
     camera: row.camera,
     thumbhash: row.thumbhash,
     mime: row.mime,
-    thumb: thumbUrl(thumbBase, row.deriv_key, '300'),
-    preview: thumbUrl(thumbBase, row.deriv_key, '1600'),
+    thumb: url('300'),
+    preview: url('1600'),
   };
   if (albumSlug) item.original = originalUrl(row.id, albumSlug);
   if (row.path) item.name = path.posix.basename(row.path);

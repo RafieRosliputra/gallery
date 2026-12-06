@@ -4,7 +4,7 @@ import type { PgBoss } from 'pg-boss';
 import type { R2Uploader } from '../r2/uploader.js';
 import { createBoss, enqueueR2Upload, ensureQueues, QUEUE_R2, QUEUE_THUMB } from './boss.js';
 import { recordJobError } from './errors.js';
-import { R2_RECENT_DAYS, recentSql } from './recency.js';
+import { r2TtlSql } from './recency.js';
 import { processThumbJob } from './thumb.js';
 
 export interface WorkerOptions {
@@ -48,12 +48,10 @@ export async function startWorker(options: WorkerOptions): Promise<PgBoss> {
         assetId: job.data.assetId,
       });
       if (result && options.uploader) {
-        // Old photos made on demand stay on the NAS (Worker falls back to it).
-        const { rowCount } = await options.pool.query(
-          `UPDATE asset SET r2_queued_at = now() WHERE id = $1 AND ${recentSql(R2_RECENT_DAYS)}`,
-          [job.data.assetId],
-        );
-        if (rowCount) await enqueueR2Upload(boss, job.data.assetId);
+        // Every new thumbnail goes up to R2, recent or made on demand for an old
+        // photo; r2_until decides how long it stays (see recency.ts).
+        await options.pool.query('UPDATE asset SET r2_queued_at = now() WHERE id = $1', [job.data.assetId]);
+        await enqueueR2Upload(boss, job.data.assetId);
       }
     },
   );
@@ -87,10 +85,11 @@ async function processR2Job(
 
   try {
     await uploader.upload(asset.deriv_key, dataDir);
-    await pool.query('UPDATE asset SET r2_ok = true WHERE id = $1 AND deriv_key = $2', [
-      asset.id,
-      asset.deriv_key,
-    ]);
+    await pool.query(
+      `UPDATE asset SET r2_ok = true, r2_until = now() + ${r2TtlSql()}
+       WHERE id = $1 AND deriv_key = $2`,
+      [asset.id, asset.deriv_key],
+    );
   } catch (error) {
     console.error(`r2: asset ${asset.id} upload failed: ${(error as Error).message}`);
     await recordJobError(pool, 'r2', (error as Error).message, asset.id);

@@ -25,6 +25,8 @@ export interface AppOptions {
   webDir?: string;
   sourceRoot?: string;
   thumbBase?: string;
+  /** CDN_BASE: R2 public domain for assets with a live R2 copy. */
+  cdnBase?: string;
   timezone?: string;
   r2Enabled?: boolean;
   /** SCAN_EXCLUDE names (lower-case); hidden from the admin folder tree. */
@@ -32,6 +34,8 @@ export interface AppOptions {
   triggerScan?: () => Promise<boolean>;
   /** Queue thumbnails ahead of the backlog (admin "generate now"). */
   enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
+  /** Queue R2 pushes for photos shown without a live R2 copy. */
+  enqueueR2Pushes?: (assetIds: string[]) => Promise<number>;
 }
 
 export function buildApp(options: AppOptions): FastifyInstance {
@@ -70,6 +74,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const dataDir = options.dataDir ?? path.resolve('data');
   const webDir = options.webDir ?? path.resolve('apps/web/build');
   const thumbBase = (options.thumbBase ?? '/s/t').replace(/\/+$/, '');
+  const cdnBase = options.cdnBase?.replace(/\/+$/, '') || undefined;
   const timezone = options.timezone ?? 'Asia/Kuala_Lumpur';
 
   registerAuthRoutes(app, auth);
@@ -77,8 +82,10 @@ export function buildApp(options: AppOptions): FastifyInstance {
     pool: options.pool,
     auth,
     thumbBase,
+    ...(cdnBase ? { cdnBase } : {}),
     timezone,
     ...(options.enqueueUrgentThumbs ? { enqueueUrgentThumbs: options.enqueueUrgentThumbs } : {}),
+    ...(options.enqueueR2Pushes ? { enqueueR2Pushes: options.enqueueR2Pushes } : {}),
   });
   registerOriginalRoutes(app, {
     pool: options.pool,
@@ -96,6 +103,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     auth,
     timezone,
     thumbBase,
+    ...(cdnBase ? { cdnBase } : {}),
     r2Enabled: options.r2Enabled ?? false,
     excludeDirectories: options.excludeDirectories ?? [],
     ...(options.triggerScan ? { triggerScan: options.triggerScan } : {}),

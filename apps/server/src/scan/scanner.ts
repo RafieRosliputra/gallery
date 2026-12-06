@@ -320,6 +320,7 @@ async function upsertAssets(pool: Pool, rows: PendingAsset[]): Promise<{ id: str
        deleted_at = NULL,
        thumb_ok = false,
        r2_ok = false,
+       r2_until = NULL,
        thumbhash = NULL,
        scanned_at = now()
      RETURNING id, path, deriv_key`,
