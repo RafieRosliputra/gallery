@@ -47,6 +47,7 @@ describe('db/migrations/001_init.sql', () => {
       'folder_move',
       'job_error',
       'login_failure',
+      'r2_delete',
       'scan_run',
       'schema_migrations',
       'slug_registry',
