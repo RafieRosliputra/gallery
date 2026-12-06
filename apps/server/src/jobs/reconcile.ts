@@ -71,7 +71,7 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRes
          WHERE deleted_at IS NULL AND thumb_ok = true
            AND (r2_ok = false${
              options.originals
-               ? ` OR (r2_orig_key IS NULL AND folder_id IN (
+               ? ` OR ((r2_orig_key IS NULL OR orig_crc32 IS NULL) AND folder_id IN (
                      SELECT s.fid FROM album al CROSS JOIN LATERAL album_scope(al.id) s))`
                : ''
            })
