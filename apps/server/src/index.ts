@@ -1,7 +1,14 @@
 import { Pool } from 'pg';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
-import { createBoss, enqueueThumbnails, ensureQueues, URGENT_PRIORITY } from './jobs/boss.js';
+import {
+  createBoss,
+  enqueueR2Uploads,
+  enqueueThumbnails,
+  ensureQueues,
+  R2_REPUSH_PRIORITY,
+  URGENT_PRIORITY,
+} from './jobs/boss.js';
 import { createScanController, type ScanController } from './scan/controller.js';
 
 const config = loadConfig();
@@ -46,6 +53,7 @@ const app = buildApp({
   dataDir: config.dataDir,
   webDir: config.webDir,
   thumbBase: config.thumbBase,
+  ...(config.cdnBase ? { cdnBase: config.cdnBase } : {}),
   timezone: config.timezone,
   r2Enabled: config.r2Mode !== 'off',
   excludeDirectories: config.scanExclude,
@@ -53,6 +61,9 @@ const app = buildApp({
   ...(config.sourceRoot ? { sourceRoot: config.sourceRoot } : {}),
   ...(scan ? { triggerScan: () => scan.trigger() } : {}),
   ...(boss ? { enqueueUrgentThumbs: (ids: string[]) => enqueueThumbnails(boss!, ids, URGENT_PRIORITY) } : {}),
+  ...(boss && config.r2Mode !== 'off'
+    ? { enqueueR2Pushes: (ids: string[]) => enqueueR2Uploads(boss!, ids, R2_REPUSH_PRIORITY) }
+    : {}),
 });
 
 if (scan && config.scanIntervalMin > 0) {

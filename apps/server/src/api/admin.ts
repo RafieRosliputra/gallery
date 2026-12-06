@@ -5,7 +5,7 @@ import { SLUG_REGEX, slugify, type AdminFolderNode, type AdminFolderTreeResponse
 import { requireAdmin, type AuthDeps } from '../auth/routes.js';
 import { bodyRecord, NOT_FOUND_MESSAGE, parseBigIntId, sendError, sinceDate } from './http.js';
 import { albumFolderIds, findAlbumById, findAlbumBySlug, findClientById } from './repository.js';
-import { toAssetItem } from './rows.js';
+import { r2LiveSql, toAssetItem } from './rows.js';
 import { registerDateRoutes } from './dates.js';
 import { R2_RECENT_DAYS, recentSql, THUMB_RECENT_DAYS } from '../jobs/recency.js';
 
@@ -14,6 +14,7 @@ export interface AdminApiDeps {
   auth: AuthDeps;
   timezone: string;
   thumbBase: string;
+  cdnBase?: string;
   r2Enabled: boolean;
   /** Lower-case directory names hidden from the folder tree (SCAN_EXCLUDE). */
   excludeDirectories?: string[];
@@ -47,7 +48,7 @@ function conflict(reply: FastifyReply): FastifyReply {
   return sendError(reply, 409, 'slug_conflict', SLUG_CONFLICT);
 }
 
-function albumJson(row: AlbumAdminRow, thumbBase: string): Record<string, unknown> {
+function albumJson(row: AlbumAdminRow, thumbBase: string, cdnBase?: string): Record<string, unknown> {
   return {
     id: row.id,
     clientId: row.client_id,
@@ -61,7 +62,7 @@ function albumJson(row: AlbumAdminRow, thumbBase: string): Record<string, unknow
     folderCount: row.folder_count,
     count: row.asset_count,
     cameras: row.cameras,
-    covers: row.covers.map((cover) => toAssetItem(cover, thumbBase, row.slug)),
+    covers: row.covers.map((cover) => toAssetItem(cover, thumbBase, row.slug, cdnBase)),
   };
 }
 
@@ -343,10 +344,12 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
          SELECT album_id,
                 json_agg(json_build_object(
                   'id', id::text, 'deriv_key', deriv_key, 'w', w, 'h', h,
-                  'taken_at', taken_at, 'camera', camera, 'thumbhash', thumbhash, 'mime', mime
+                  'taken_at', taken_at, 'camera', camera, 'thumbhash', thumbhash, 'mime', mime,
+                  'r2_live', r2_live
                 ) ORDER BY rn) AS covers
          FROM (
            SELECT s.album_id, x.id, x.deriv_key, x.w, x.h, x.taken_at, x.camera, x.thumbhash, x.mime,
+                  ${r2LiveSql('x')} AS r2_live,
                   row_number() OVER (
                     PARTITION BY s.album_id
                     ORDER BY x.taken_at DESC NULLS LAST, x.id DESC
@@ -371,7 +374,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
        ORDER BY a.created_at DESC, a.id DESC`,
       [clientId],
     );
-    return reply.send({ albums: rows.map((row) => albumJson(row, deps.thumbBase)) });
+    return reply.send({ albums: rows.map((row) => albumJson(row, deps.thumbBase, deps.cdnBase)) });
   });
 
   app.post('/s/api/admin/albums', async (request, reply) => {
@@ -409,7 +412,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
       );
       const row = rows[0];
       if (!row) throw new Error('album insert returned no row');
-      return reply.code(201).send({ album: albumJson(row, deps.thumbBase) });
+      return reply.code(201).send({ album: albumJson(row, deps.thumbBase, deps.cdnBase) });
     } catch (error) {
       if (pgCode(error) === '23505') return conflict(reply);
       throw error;
@@ -491,7 +494,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
       );
       const row = rows[0];
       if (!row) return sendError(reply, 404, 'not_found', NOT_FOUND_MESSAGE);
-      return reply.send({ album: albumJson(row, deps.thumbBase) });
+      return reply.send({ album: albumJson(row, deps.thumbBase, deps.cdnBase) });
     } catch (error) {
       if (pgCode(error) === '23505') return conflict(reply);
       throw error;

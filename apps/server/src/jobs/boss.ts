@@ -63,13 +63,20 @@ export async function enqueueR2Upload(boss: PgBoss, assetId: string): Promise<vo
   await boss.send(QUEUE_R2, { assetId }, { priority: LOW_PRIORITY });
 }
 
-export async function enqueueR2Uploads(boss: PgBoss, assetIds: string[]): Promise<number> {
+/** A photo someone is looking at right now jumps the R2 backlog. */
+export const R2_REPUSH_PRIORITY = 5;
+
+export async function enqueueR2Uploads(
+  boss: PgBoss,
+  assetIds: string[],
+  priority: number = LOW_PRIORITY,
+): Promise<number> {
   let sent = 0;
   for (let offset = 0; offset < assetIds.length; offset += INSERT_BATCH_SIZE) {
     const batch = assetIds.slice(offset, offset + INSERT_BATCH_SIZE);
     const ids = await boss.insert(
       QUEUE_R2,
-      batch.map((assetId) => ({ data: { assetId }, priority: LOW_PRIORITY })),
+      batch.map((assetId) => ({ data: { assetId }, priority })),
       { returnId: true },
     );
     sent += ids?.length ?? 0;
