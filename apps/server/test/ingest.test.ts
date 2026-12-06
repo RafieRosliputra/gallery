@@ -261,9 +261,19 @@ describe('ingest pipeline', () => {
       const done = await pool.query<{ r2_ok: boolean }>("SELECT r2_ok FROM asset WHERE path = 'root.jpg'");
       return done.rows[0]?.r2_ok === true;
     });
-    // Only the last 60 days go to R2; the old file stays on the NAS.
-    const old = await pool.query<{ r2_ok: boolean }>("SELECT r2_ok FROM asset WHERE path LIKE '%two.webp'");
-    expect(old.rows[0]?.r2_ok).toBe(false);
+    // Every thumbnail goes to R2; r2_until decides how long it stays there:
+    // a recent photo 60 days, an old one (made on demand) 30 days.
+    await waitFor(async () => {
+      const done = await pool.query<{ r2_ok: boolean }>("SELECT r2_ok FROM asset WHERE path LIKE '%two.webp'");
+      return done.rows[0]?.r2_ok === true;
+    });
+    const ttl = await pool.query<{ path: string; days: number }>(
+      `SELECT path, round(extract(epoch FROM r2_until - now()) / 86400)::int AS days
+       FROM asset WHERE path = 'root.jpg' OR path LIKE '%two.webp'`,
+    );
+    const days = new Map(ttl.rows.map((row) => [row.path.endsWith('two.webp') ? 'old' : 'recent', row.days]));
+    expect(days.get('recent')).toBe(60);
+    expect(days.get('old')).toBe(30);
 
     const client = s3Client(r2);
     const { rows } = await pool.query<AssetRow>(

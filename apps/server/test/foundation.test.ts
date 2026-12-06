@@ -21,6 +21,7 @@ describe('db/migrations/001_init.sql', () => {
       '008_descriptions.sql',
       '009_album_sort.sql',
       '010_date_fix.sql',
+      '011_r2_cache.sql',
     ]);
     pool = createPool();
   });
