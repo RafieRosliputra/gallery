@@ -10,7 +10,8 @@ import {
   URGENT_PRIORITY,
 } from './jobs/boss.js';
 import { createScanController, type ScanController } from './scan/controller.js';
-import { watchSource } from './scan/watch.js';
+import { hotAlbumFolders } from './scan/hot-folders.js';
+import { watchFolders } from './scan/watch.js';
 
 const config = loadConfig();
 const pool = new Pool({
@@ -74,14 +75,6 @@ if (scan && config.scanIntervalMin > 0) {
 }
 
 let stopWatch: () => void = () => undefined;
-if (scan && config.scanWatch && config.sourceRoot) {
-  const controller = scan;
-  stopWatch = watchSource({
-    roots: [config.sourceRoot, ...config.sourceMounts.map((mount) => mount.root)],
-    trigger: () => controller.trigger(),
-    logger: { info: (message) => app.log.info(message), error: (message) => app.log.error(message) },
-  });
-}
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'shutting down');
@@ -109,4 +102,15 @@ try {
   app.log.error({ err: error }, 'failed to start server');
   await pool.end();
   process.exit(1);
+}
+
+// Only after the server listens: watching must never delay or block the start.
+if (scan && config.scanWatch && config.sourceRoot) {
+  const controller = scan;
+  const sourceRoot = config.sourceRoot;
+  stopWatch = watchFolders({
+    listFolders: () => hotAlbumFolders(pool, sourceRoot),
+    trigger: () => controller.trigger(),
+    logger: { info: (message) => app.log.info(message), error: (message) => app.log.error(message) },
+  });
 }

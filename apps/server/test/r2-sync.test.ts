@@ -23,7 +23,8 @@ import {
   type OriginalUpload,
   type R2Uploader,
 } from '../src/r2/uploader.ts';
-import { watchSource } from '../src/scan/watch.ts';
+import { hotAlbumFolders } from '../src/scan/hot-folders.ts';
+import { watchFolders } from '../src/scan/watch.ts';
 import { derivativeDirectory } from '../src/thumbs/generate.ts';
 import { createPool, resetAndMigrate } from './helpers/db.ts';
 import { writeJpeg, writeWebp } from './helpers/fixtures.ts';
@@ -94,24 +95,29 @@ describe('R2 sync helpers (pure)', () => {
     await expect(failing([`${CDN}/t/x`])).rejects.toThrow(/403/);
   });
 
-  it('watcher scans once after a burst of changes and retries while a scan runs', async () => {
+  it('watcher: one plain watch per folder, refreshed set, one scan per burst', async () => {
     vi.useFakeTimers();
     try {
-      const emitters: EventEmitter[] = [];
-      let listener: ((event: string, filename: string | null) => void) | undefined;
-      const watchImpl = ((_root: string, _opts: unknown, cb: (event: string, filename: string | null) => void) => {
-        listener = cb;
-        const emitter = Object.assign(new EventEmitter(), { close: () => undefined });
-        emitters.push(emitter);
-        return emitter;
+      const listeners = new Map<string, (event: string, filename: string | null) => void>();
+      const closed: string[] = [];
+      const options: unknown[] = [];
+      const watchImpl = ((folder: string, opts: unknown, cb: (event: string, filename: string | null) => void) => {
+        options.push(opts);
+        listeners.set(folder, cb);
+        return Object.assign(new EventEmitter(), { close: () => closed.push(folder) });
       }) as unknown as typeof import('node:fs').watch;
+      const sets = [['/src/A', '/src/B'], ['/src/B', '/src/C']];
+      const listFolders = vi.fn(async () => sets.shift() ?? ['/src/B', '/src/C']);
       const answers = [false, true];
       const trigger = vi.fn(async () => answers.shift() ?? true);
-      const stop = watchSource({ roots: ['/src'], trigger, debounceMs: 1000, retryMs: 500, watchImpl });
+      const stop = watchFolders({ listFolders, trigger, debounceMs: 1000, retryMs: 500, refreshMs: 60_000, watchImpl });
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...listeners.keys()]).toEqual(['/src/A', '/src/B']);
+      expect(options.every((opt) => !(opt as { recursive?: boolean }).recursive)).toBe(true);
 
-      listener?.('rename', 'Klien/a.jpg');
-      listener?.('change', 'Klien/b.jpg');
-      listener?.('rename', 'Klien/.DS_Store');
+      listeners.get('/src/A')?.('rename', 'a.jpg');
+      listeners.get('/src/B')?.('change', 'b.jpg');
+      listeners.get('/src/A')?.('rename', '.DS_Store');
       await vi.advanceTimersByTimeAsync(999);
       expect(trigger).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
@@ -119,12 +125,16 @@ describe('R2 sync helpers (pure)', () => {
       await vi.advanceTimersByTimeAsync(500);
       expect(trigger).toHaveBeenCalledTimes(2);
 
-      listener?.('rename', 'Klien/.~tmp123');
-      listener?.('change', 'Klien/c.jpg.part');
+      listeners.get('/src/B')?.('rename', '.~tmp123');
+      listeners.get('/src/B')?.('change', 'c.jpg.part');
       await vi.advanceTimersByTimeAsync(5000);
       expect(trigger).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(closed).toEqual(['/src/A']);
+      expect(listeners.has('/src/C')).toBe(true);
       stop();
-      expect(emitters).toHaveLength(1);
+      expect(closed.sort()).toEqual(['/src/A', '/src/B', '/src/C']);
     } finally {
       vi.useRealTimers();
     }
@@ -303,6 +313,14 @@ describe('R2 sync (pg)', () => {
     await processR2Job({ pool, uploader, dataDir, sourceRoot, assetId: inAlbum });
     expect(originals).toEqual([]);
     expect((await r2State(inAlbum)).r2_orig_key).toBeNull();
+  });
+
+  it('lists only album folders with cached or recent photos for the watcher', async () => {
+    await asset(folderInAlbum, 'Tadika Contoh/hot.jpg', 'a1'.repeat(20), { until: '2999-01-01' });
+    await asset(folderOutside, 'Lain/hot.jpg', 'a2'.repeat(20), { until: '2999-01-01' });
+    expect(await hotAlbumFolders(pool, sourceRoot)).toEqual([path.join(sourceRoot, 'Tadika Contoh')]);
+    await pool.query("UPDATE asset SET r2_until = NULL, taken_at = now() - interval '400 days', mtime = now() - interval '400 days'");
+    expect(await hotAlbumFolders(pool, sourceRoot)).toEqual([]);
   });
 
   it('S3: uploads an original with attachment headers and deletes keys (missing ok)', async () => {
