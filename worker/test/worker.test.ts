@@ -300,6 +300,9 @@ describe('worker offline mode (NAS down)', () => {
     };
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const body = async (response: Response): Promise<any> => response.json();
+
   async function seed(overrides: Record<string, unknown> = {}) {
     const bucket = await mf.getR2Bucket('GALLERY');
     await bucket.put(`m/${SLUG}.json`, JSON.stringify(manifest(overrides)));
@@ -314,30 +317,27 @@ describe('worker offline mode (NAS down)', () => {
 
   it('answers the public API from the manifest when the origin throws or is down', async () => {
     await seed();
-    originHandler = () => {
-      throw new Error('tunnel down');
-    };
+    // A dead tunnel surfaces as a thrown fetch (covered in 'worker failure path') or a 5xx.
+    originHandler = () => new Response('tunnel down', { status: 503 });
     const album = await dispatch(`https://johorstudio.com/s/api/album/${SLUG}`);
     expect(album.status).toBe(200);
     expect(album.headers.get('x-gallery-offline')).toBe('1');
-    expect((await album.json()).total).toBe(3);
+    expect((await body(album)).total).toBe(3);
 
-    const cam = await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}?cam=Cam%201`)).json();
+    const cam = await body(await dispatch(`https://johorstudio.com/s/api/album/${SLUG}?cam=Cam%201`));
     expect(cam.buckets).toEqual([{ key: '2026-12', count: 2 }]);
 
     originHandler = () => new Response('bad gateway', { status: 502 });
-    const page1 = await (await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2`)).json();
+    const page1 = await body(await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2`));
     expect(page1.assets.map((asset: { id: string }) => asset.id)).toEqual(['11', '12']);
     expect(page1.nextCursor).toBe('off:2');
-    const page2 = await (
-      await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2&cursor=off:2`)
-    ).json();
+    const page2 = await body(await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2&cursor=off:2`));
     expect(page2).toEqual({ assets: [expect.objectContaining({ id: '13' })], nextCursor: null });
-    const folder = await (await dispatch(`https://johorstudio.com/s/api/bucket/f%3A7?album=${SLUG}`)).json();
+    const folder = await body(await dispatch(`https://johorstudio.com/s/api/bucket/f%3A7?album=${SLUG}`));
     expect(folder.assets).toHaveLength(1);
-    expect((await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}/folders`)).json()).folderId).toBe('7');
-    expect((await (await dispatch(`https://johorstudio.com/s/api/resolve/${SLUG}`)).json()).kind).toBe('album');
-    const asset = await (await dispatch(`https://johorstudio.com/s/api/asset/13?album=${SLUG}`)).json();
+    expect((await body(await dispatch(`https://johorstudio.com/s/api/album/${SLUG}/folders`))).folderId).toBe('7');
+    expect((await body(await dispatch(`https://johorstudio.com/s/api/resolve/${SLUG}`))).kind).toBe('album');
+    const asset = await body(await dispatch(`https://johorstudio.com/s/api/asset/13?album=${SLUG}`));
     expect(asset).toEqual({ asset: expect.objectContaining({ id: '13' }), albumSlug: SLUG });
 
     expect((await dispatch('https://johorstudio.com/s/api/album/nope-nope')).status).toBe(404);
@@ -361,7 +361,7 @@ describe('worker offline mode (NAS down)', () => {
   it('online answers still come from the origin', async () => {
     await seed();
     originHandler = () => new Response('{"from":"origin"}', { status: 200 });
-    expect(await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}`)).json()).toEqual({ from: 'origin' });
+    expect(await body(await dispatch(`https://johorstudio.com/s/api/album/${SLUG}`))).toEqual({ from: 'origin' });
   });
 
   it('builds a valid ZIP64 straight from R2 without the origin', async () => {

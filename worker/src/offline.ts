@@ -268,7 +268,8 @@ export async function r2Zip(
     crc32: file.crc32,
     date: file.takenAt ? new Date(file.takenAt) : null,
   }));
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  // FixedLengthStream makes the runtime send the exact Content-Length (download progress).
+  const { readable, writable } = new FixedLengthStream(zipLength(entries));
   const done = writeZip(
     entries,
     async (index) => {
@@ -284,7 +285,6 @@ export async function r2Zip(
     status: 200,
     headers: {
       'content-type': 'application/zip',
-      'content-length': String(zipLength(entries)),
       'content-disposition': `attachment; filename="${manifest.slug}.zip"`,
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
