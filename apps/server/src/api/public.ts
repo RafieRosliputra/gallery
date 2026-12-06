@@ -59,7 +59,7 @@ export async function requestR2Pushes(deps: PublicApiDeps, assetIds: string[]): 
   const { rows } = await deps.pool.query<{ id: string }>(
     `UPDATE asset SET r2_queued_at = now()
      WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL AND thumb_ok = true
-       AND (NOT ${r2LiveSql()}${deps.r2Originals ? ' OR r2_orig_key IS NULL' : ''})
+       AND (NOT ${r2LiveSql()}${deps.r2Originals ? ' OR r2_orig_key IS NULL OR orig_crc32 IS NULL' : ''})
        AND (r2_queued_at IS NULL OR r2_queued_at < now() - interval '15 minutes')
      RETURNING id::text AS id`,
     [assetIds],

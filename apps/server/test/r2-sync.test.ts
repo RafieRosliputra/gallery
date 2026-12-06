@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool } from 'pg';
+import { requestR2Pushes } from '../src/api/public.ts';
 import { toAssetItem } from '../src/api/rows.ts';
 import { loadConfig, loadPurgeConfig, loadR2Config, type R2Config } from '../src/config.ts';
 import { expireR2Copies, processR2Deletes } from '../src/jobs/r2-maintenance.ts';
@@ -315,6 +316,27 @@ describe('R2 sync (pg)', () => {
     await processR2Job({ pool, uploader, dataDir, sourceRoot, assetId: inAlbum });
     expect(originals).toEqual([]);
     expect((await r2State(inAlbum)).r2_orig_key).toBeNull();
+  });
+
+  it('re-pushes a cached photo whose original has no size/CRC yet (pushed before 013)', async () => {
+    const withCrc = await asset(folderInAlbum, 'Tadika Contoh/k1.jpg', 'b1'.repeat(20), { until: '2999-01-01', orig: 'o/k1.jpg' });
+    const noCrc = await asset(folderInAlbum, 'Tadika Contoh/k2.jpg', 'b2'.repeat(20), { until: '2999-01-01', orig: 'o/k2.jpg' });
+    await pool.query('UPDATE asset SET orig_size = 10, orig_crc32 = 1 WHERE id = $1', [withCrc]);
+    const queued: string[] = [];
+    const deps = {
+      pool,
+      auth: { pool, trustProxy: true },
+      thumbBase: '/s/t',
+      timezone: 'UTC',
+      cdnBase: CDN,
+      r2Originals: true,
+      enqueueR2Pushes: async (assetIds: string[]) => {
+        queued.push(...assetIds);
+        return assetIds.length;
+      },
+    };
+    expect(await requestR2Pushes(deps, [withCrc, noCrc])).toBe(1);
+    expect(queued).toEqual([noCrc]);
   });
 
   it('lists only album folders with cached or recent photos for the watcher', async () => {
