@@ -48,7 +48,11 @@
     note: string;
     tone: 'ok' | 'run' | 'warn' | 'off';
     tag: string;
+    link?: { href: string; label: string };
   }
+
+  // Cloudflare resolves `:account` to the signed-in account, so no account id is committed.
+  const R2_BUCKET_URL = 'https://dash.cloudflare.com/?to=/:account/r2/default/buckets/johorstudio-gallery';
 
   const cards = $derived.by<Card[]>(() => {
     if (!status) return [];
@@ -80,9 +84,10 @@
             title: 'Push to R2',
             big: status.pendingR2 > 0 ? `${formatCount(status.pendingR2)} left` : 'Up to date',
             pct: status.pendingR2 > 0 ? r2Pct : 100,
-            note: 'Last 60 days on Cloudflare R2 · older ones served from tnas',
+            note: 'R2 cache · new 60 days, re-cached 30 days · served from cdn.johorstudio.com',
             tone: 'ok' as const,
-            tag: 'OK'
+            tag: 'OK',
+            link: { href: R2_BUCKET_URL, label: 'Open R2 bucket in Cloudflare' }
           }
         : {
             title: 'Push to R2',
@@ -147,6 +152,9 @@
       <span class="big">{card.big}</span>
       <div class="bar"><div class="fill {card.tone}" style:width={`${card.pct}%`}></div></div>
       <span class="note">{card.note}</span>
+      {#if card.link}
+        <a class="card-link" href={card.link.href} rel="noopener noreferrer">{card.link.label}</a>
+      {/if}
     </section>
   {/each}
 </div>
@@ -230,6 +238,16 @@
   .card-head h2 {
     font-size: 15px;
     font-weight: 600;
+  }
+
+  .card-link {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--teal-ink);
   }
 
   .tag {
