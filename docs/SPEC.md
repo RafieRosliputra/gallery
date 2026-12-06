@@ -17,15 +17,15 @@
 - Album = virtual set of many folders under the source root. Files are never moved.
 - New photos: Rafi copies into the source folder on HDD; app picks them up automatically.
 - Hot cache: new originals copied to SSD for 30 days, cap 80 GB, evict oldest first when over cap.
-- Thumbnails pushed to Cloudflare R2, served from a CDN domain.
+- R2 is an expiring edge cache (Rafi 2026-12-06, docs/PLAN-r2-cache.md): derivatives AND originals of album photos are served from `https://cdn.johorstudio.com`, never through the Worker. First push of a recent photo lives 60 days, a re-push 30 days (`asset.r2_until`). Changes/deletes on the NAS reach R2 right away (watcher + trigger + outbox). The gallery and its ZIPs keep working from R2 while the NAS is off.
 - Later (phase 4): search by filename/date · face grouping on tnas CPU, nights only, client albums only.
 
 ## Storage
 
 - Source (read-only mount): HDD photo root → `/data/source:ro`
 - App data (SSD dataset): `/data/app/{pg,thumbs,hot,tmp}`
-- Derivatives: grid height 300px webp + preview long edge 1600px webp (quality ~80, metadata stripped, EXIF orientation applied) + thumbhash base64 (in DB). R2 key `t/<derivKey>/<size>.webp`. Originals are never converted or modified.
-- Originals served from hot cache if present, else source. Originals are never cached on Cloudflare. No video caching on Cloudflare.
+- Derivatives: grid height 300px webp + preview long edge 1600px webp (quality ~80, metadata stripped, EXIF orientation applied) + thumbhash base64 (in DB). R2 key `t/<derivKey>/<size>.webp`; originals `o/<hmac(R2_KEY_SALT, derivKey)>.<ext>` (attachment header); offline copy `m/<slug>.json` + `w/<hash>/…`. Originals are never converted or modified.
+- Originals served from R2/CDN while cached (`originalCdn`), else hot cache, else source. DRIFT (2026-12-06): originals ARE cached on Cloudflare R2 now (was: never). No video caching on Cloudflare.
 
 ## Data model (minimum)
 
@@ -80,7 +80,7 @@ GitHub Actions → GHCR image → TrueNAS custom app on `tnas` → `cloudflared`
 
 ## Open
 
-1. CDN domain name for R2 — owner: Rafi
+1. ~~CDN domain name for R2~~ done: `cdn.johorstudio.com` (2026-12-06)
 2. Cloudflare: R2 bucket, tunnel on tnas, Worker route — owner: Rafi approves, CLAUDE prepares
 3. Measure RAM of app + Postgres on tnas in phase 1 — owner: DeepSeek
 4. S3 test backend: MinIO public images are no longer pullable (2026); CI uses moto. Revisit for on-NAS testing.
