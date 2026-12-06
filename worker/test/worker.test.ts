@@ -301,7 +301,7 @@ describe('worker offline mode (NAS down)', () => {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body = async (response: Response): Promise<any> => response.json();
+  const body = async (response: { json(): Promise<unknown> }): Promise<any> => response.json();
 
   async function seed(overrides: Record<string, unknown> = {}) {
     const bucket = await mf.getR2Bucket('GALLERY');
