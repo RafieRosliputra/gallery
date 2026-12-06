@@ -1,6 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DeleteObjectsCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { R2Config, WorkerUploadConfig } from '../config.js';
@@ -16,8 +15,8 @@ export { r2Key };
 export const MAX_ORIGINAL_BYTES = 95 * 1024 * 1024;
 
 export interface OriginalUpload {
-  /** Absolute path of the source file (read-only). */
-  file: string;
+  /** The original's bytes (read once by the job, which also takes its CRC-32). */
+  body: Buffer;
   key: string;
   mime: string;
   /** Download name for Content-Disposition. */
@@ -28,8 +27,10 @@ export interface R2Uploader {
   upload(derivKey: string, dataDir: string): Promise<string[]>;
   /** S3 mode only: originals are too large to pass through the Worker. */
   uploadOriginal?(original: OriginalUpload): Promise<void>;
-  /** S3 mode only. Deleting a missing key is not an error. Returns keys that failed. */
+  /** Deleting a missing key is not an error. Returns keys that failed. */
   deleteKeys?(keys: string[]): Promise<{ failed: { key: string; message: string }[] }>;
+  /** Offline objects: album manifests (`m/…`) and the web shell (`w/…`). */
+  putObject?(key: string, body: Buffer, contentType: string, cacheControl: string): Promise<void>;
 }
 
 /**
@@ -85,17 +86,21 @@ export function createS3Uploader(config: R2Config): R2Uploader {
     },
 
     async uploadOriginal(original: OriginalUpload): Promise<void> {
-      const info = await stat(original.file);
       await client.send(
         new PutObjectCommand({
           Bucket: config.bucket,
           Key: original.key,
-          Body: createReadStream(original.file),
-          ContentLength: info.size,
+          Body: original.body,
           ContentType: original.mime,
           ContentDisposition: attachmentDisposition(original.filename),
           CacheControl: R2_CACHE_CONTROL,
         }),
+      );
+    },
+
+    async putObject(key: string, body: Buffer, contentType: string, cacheControl: string): Promise<void> {
+      await client.send(
+        new PutObjectCommand({ Bucket: config.bucket, Key: key, Body: body, ContentType: contentType, CacheControl: cacheControl }),
       );
     },
 
@@ -150,7 +155,7 @@ export function createWorkerUploader(config: WorkerUploadConfig): R2Uploader {
 
     async uploadOriginal(original: OriginalUpload): Promise<void> {
       // The Worker needs a known length to stream into R2; one original at a time.
-      const body = await readFile(original.file);
+      const body = original.body;
       if (body.byteLength > MAX_ORIGINAL_BYTES) throw new Error(`original too large: ${body.byteLength} bytes`);
       const response = await fetch(`${config.uploadUrl}/${original.key}`, {
         method: 'PUT',
@@ -165,6 +170,19 @@ export function createWorkerUploader(config: WorkerUploadConfig): R2Uploader {
       if (!response.ok) {
         const detail = (await response.text().catch(() => '')).slice(0, 200);
         throw new Error(`worker upload ${original.key} failed: ${response.status}${detail ? ` ${detail}` : ''}`);
+      }
+    },
+
+    async putObject(key: string, body: Buffer, contentType: string, cacheControl: string): Promise<void> {
+      const response = await fetch(`${config.uploadUrl}/${key}`, {
+        method: 'PUT',
+        headers: { 'X-Upload-Secret': config.secret, 'Content-Type': contentType, 'Cache-Control': cacheControl },
+        body,
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => '')).slice(0, 200);
+        throw new Error(`worker upload ${key} failed: ${response.status}${detail ? ` ${detail}` : ''}`);
       }
     },
 

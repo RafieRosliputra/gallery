@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -9,6 +9,8 @@ import { toAssetItem } from '../src/api/rows.ts';
 import { cdnUrl, r2Key } from '../src/api/urls.ts';
 import { loadConfig, parseCdnBase } from '../src/config.ts';
 import { r2TtlSql } from '../src/jobs/recency.ts';
+import { buildAlbumManifest, syncManifests, syncWebShell } from '../src/offline/manifest.ts';
+import type { R2Uploader } from '../src/r2/uploader.ts';
 import { createPool, resetAndMigrate } from './helpers/db.ts';
 
 const CDN = 'https://cdn.example.com';
@@ -156,6 +158,70 @@ describe('R2 edge cache (pg)', () => {
 
     await bucketAssets();
     expect(pushed).toHaveLength(1);
+  });
+
+  it('builds an album manifest from the real API, with a ZIP list of cached originals', async () => {
+    const empty = await buildAlbumManifest(app, pool, 'tadika-contoh');
+    expect(empty?.resolve).toMatchObject({ kind: 'album' });
+    expect(empty?.album.total).toBe(3);
+    const monthKey = empty?.album.buckets[0]?.key ?? '';
+    expect(empty?.buckets[monthKey]).toHaveLength(3);
+    expect(empty?.buckets[monthKey]?.find((asset) => asset.id === ids.live)?.thumb).toBe(`${CDN}/t/${KEY_LIVE}/300.webp`);
+    expect(empty?.folders['']).toBeDefined();
+    expect(empty?.zip).toEqual({ allowDownload: true, files: [], missing: 3 });
+
+    await pool.query(
+      `UPDATE asset SET r2_orig_key = 'o/' || repeat('a', 40) || '.jpg', orig_size = 1234, orig_crc32 = 4294967295
+       WHERE id = $1`,
+      [ids.live],
+    );
+    const withOriginal = await buildAlbumManifest(app, pool, 'tadika-contoh');
+    expect(withOriginal?.zip.missing).toBe(2);
+    expect(withOriginal?.zip.files).toEqual([
+      expect.objectContaining({ id: ids.live, key: `o/${'a'.repeat(40)}.jpg`, size: 1234, crc32: 4294967295, name: 'live.jpg' }),
+    ]);
+  });
+
+  it('pushes changed manifests and the web shell once, removes manifests of deleted slugs', async () => {
+    const put: { key: string; type: string; cache: string }[] = [];
+    const deleted: string[][] = [];
+    const uploader: R2Uploader = {
+      upload: async () => [],
+      putObject: async (key, _body, type, cache) => {
+        put.push({ key, type, cache });
+      },
+      deleteKeys: async (keys) => {
+        deleted.push(keys);
+        return { failed: [] };
+      },
+    };
+    const webDir = path.join(dataDir, 'web');
+    await mkdir(path.join(webDir, '_app/immutable'), { recursive: true });
+    await writeFile(
+      path.join(webDir, 'index.html'),
+      '<html><head><meta http-equiv="content-security-policy" content="default-src \'self\'"></head></html>',
+    );
+    await writeFile(path.join(webDir, '_app/immutable/app.js'), 'console.log(1)');
+    const options = { app, pool, uploader, webDir };
+
+    expect(await syncWebShell(options)).toBe(true);
+    expect(put.map((entry) => entry.key.replace(/[a-f0-9]{16}/, 'H'))).toEqual([
+      'w/H/_app/immutable/app.js',
+      'w/H/index.html',
+      'w/current.json',
+    ]);
+    expect(put[0]?.cache).toBe('public, max-age=31536000, immutable');
+    expect(await syncWebShell(options)).toBe(false);
+
+    put.length = 0;
+    expect(await syncManifests(options)).toEqual({ pushed: 2, removed: 0 });
+    expect(put.map((entry) => entry.key).sort()).toEqual(['m/klien-demo.json', 'm/tadika-contoh.json']);
+    expect(put.every((entry) => entry.type === 'application/json' && entry.cache === 'no-store')).toBe(true);
+    expect(await syncManifests(options)).toEqual({ pushed: 0, removed: 0 });
+
+    await pool.query("INSERT INTO r2_offline (key, hash) VALUES ('m/old-album.json', 'x')");
+    expect(await syncManifests(options)).toEqual({ pushed: 0, removed: 1 });
+    expect(deleted).toEqual([['m/old-album.json']]);
   });
 
   it('gives a recent photo 60 days and an old one 30 days', async () => {

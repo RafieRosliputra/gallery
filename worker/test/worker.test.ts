@@ -1,4 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
 import worker from '../src/index.ts';
@@ -259,6 +263,179 @@ describe('worker originals and deletes', () => {
       expect(bad.status).toBe(400);
     }
     expect(originCalls).toHaveLength(0);
+  });
+});
+
+describe('worker offline mode (NAS down)', () => {
+  const SLUG = 'tadika-contoh';
+  const O1 = `o/${'1'.repeat(40)}.jpg`;
+  const O2 = `o/${'2'.repeat(40)}.webp`;
+  const BYTES1 = new TextEncoder().encode('first-original-bytes');
+  const BYTES2 = new TextEncoder().encode('second');
+
+  function manifest(overrides: Record<string, unknown> = {}) {
+    const assets = [
+      { id: '11', camera: 'Cam 1', thumb: 'https://cdn.example.com/t/a/300.webp' },
+      { id: '12', camera: 'Cam 2', thumb: 'https://cdn.example.com/t/b/300.webp' },
+      { id: '13', camera: 'Cam 1', thumb: '/s/t/c/300.webp' },
+    ];
+    return {
+      v: 1,
+      kind: 'album',
+      slug: SLUG,
+      builtAt: '2026-12-06T00:00:00Z',
+      resolve: { kind: 'album', album: { slug: SLUG } },
+      album: { album: { slug: SLUG }, buckets: [{ key: '2026-12', count: 3 }], total: 3, cameras: ['Cam 1', 'Cam 2'] },
+      buckets: { '2026-12': assets, 'f:7': assets.slice(0, 1) },
+      folders: { '': { folderId: '7', trail: [], folders: [], assetCount: 1 } },
+      zip: {
+        allowDownload: true,
+        missing: 0,
+        files: [
+          { id: '11', key: O1, size: BYTES1.length, crc32: crc32(BYTES1), name: 'DSC01.jpg', camera: 'Cam 1', takenAt: '2026-12-05T10:00:00Z' },
+          { id: '12', key: O2, size: BYTES2.length, crc32: crc32(BYTES2), name: 'DSC02.webp', camera: 'Cam 2', takenAt: null },
+        ],
+      },
+      ...overrides,
+    };
+  }
+
+  async function seed(overrides: Record<string, unknown> = {}) {
+    const bucket = await mf.getR2Bucket('GALLERY');
+    await bucket.put(`m/${SLUG}.json`, JSON.stringify(manifest(overrides)));
+    await bucket.put(O1, BYTES1);
+    await bucket.put(O2, BYTES2);
+    await bucket.put('w/current.json', JSON.stringify({ prefix: `w/${'f'.repeat(16)}/`, csp: "default-src 'self'" }));
+    await bucket.put(`w/${'f'.repeat(16)}/index.html`, '<html>shell</html>', { httpMetadata: { contentType: 'text/html' } });
+    await bucket.put(`w/${'f'.repeat(16)}/_app/immutable/app.js`, 'js', {
+      httpMetadata: { contentType: 'text/javascript', cacheControl: 'public, max-age=31536000, immutable' },
+    });
+  }
+
+  it('answers the public API from the manifest when the origin throws or is down', async () => {
+    await seed();
+    originHandler = () => {
+      throw new Error('tunnel down');
+    };
+    const album = await dispatch(`https://johorstudio.com/s/api/album/${SLUG}`);
+    expect(album.status).toBe(200);
+    expect(album.headers.get('x-gallery-offline')).toBe('1');
+    expect((await album.json()).total).toBe(3);
+
+    const cam = await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}?cam=Cam%201`)).json();
+    expect(cam.buckets).toEqual([{ key: '2026-12', count: 2 }]);
+
+    originHandler = () => new Response('bad gateway', { status: 502 });
+    const page1 = await (await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2`)).json();
+    expect(page1.assets.map((asset: { id: string }) => asset.id)).toEqual(['11', '12']);
+    expect(page1.nextCursor).toBe('off:2');
+    const page2 = await (
+      await dispatch(`https://johorstudio.com/s/api/bucket/2026-12?album=${SLUG}&limit=2&cursor=off:2`)
+    ).json();
+    expect(page2).toEqual({ assets: [expect.objectContaining({ id: '13' })], nextCursor: null });
+    const folder = await (await dispatch(`https://johorstudio.com/s/api/bucket/f%3A7?album=${SLUG}`)).json();
+    expect(folder.assets).toHaveLength(1);
+    expect((await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}/folders`)).json()).folderId).toBe('7');
+    expect((await (await dispatch(`https://johorstudio.com/s/api/resolve/${SLUG}`)).json()).kind).toBe('album');
+    const asset = await (await dispatch(`https://johorstudio.com/s/api/asset/13?album=${SLUG}`)).json();
+    expect(asset).toEqual({ asset: expect.objectContaining({ id: '13' }), albumSlug: SLUG });
+
+    expect((await dispatch('https://johorstudio.com/s/api/album/nope-nope')).status).toBe(404);
+    expect((await dispatch('https://johorstudio.com/s/api/admin/status')).status).toBe(503);
+    expect((await dispatch('https://johorstudio.com/s/api/health')).status).toBe(503);
+  });
+
+  it('serves the SPA shell with its CSP when the origin is down', async () => {
+    await seed();
+    originHandler = () => new Response('down', { status: 530 });
+    const page = await dispatch(`https://johorstudio.com/s/${SLUG}`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toBe('<html>shell</html>');
+    expect(page.headers.get('content-security-policy')).toBe("default-src 'self'");
+    const js = await dispatch('https://johorstudio.com/s/_app/immutable/app.js');
+    expect(await js.text()).toBe('js');
+    expect(js.headers.get('content-type')).toBe('text/javascript');
+    expect((await dispatch('https://johorstudio.com/s/_app/immutable/missing.js')).status).toBe(404);
+  });
+
+  it('online answers still come from the origin', async () => {
+    await seed();
+    originHandler = () => new Response('{"from":"origin"}', { status: 200 });
+    expect(await (await dispatch(`https://johorstudio.com/s/api/album/${SLUG}`)).json()).toEqual({ from: 'origin' });
+  });
+
+  it('builds a valid ZIP64 straight from R2 without the origin', async () => {
+    await seed();
+    const response = await dispatch('https://johorstudio.com/s/api/zip', {
+      method: 'POST',
+      body: JSON.stringify({ albumSlug: SLUG }),
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-gallery-zip')).toBe('r2');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(bytes.length).toBe(Number(response.headers.get('content-length')));
+    expect(originCalls).toHaveLength(0);
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zip-test-'));
+    const file = path.join(dir, 'album.zip');
+    writeFileSync(file, bytes);
+    expect(execFileSync('unzip', ['-t', file]).toString()).toContain('No errors detected');
+    expect(execFileSync('unzip', ['-p', file, 'DSC01.jpg']).toString()).toBe('first-original-bytes');
+    expect(execFileSync('unzip', ['-p', file, 'DSC02.webp']).toString()).toBe('second');
+
+    const subset = await dispatch('https://johorstudio.com/s/api/zip', {
+      method: 'POST',
+      body: JSON.stringify({ albumSlug: SLUG, ids: ['12'] }),
+    });
+    writeFileSync(file, new Uint8Array(await subset.arrayBuffer()));
+    expect(execFileSync('unzip', ['-Z1', file]).toString().trim()).toBe('DSC02.webp');
+  });
+
+  it('falls back to the origin when an original is not cached or changed', async () => {
+    await seed({ zip: { allowDownload: true, missing: 1, files: [] } });
+    originHandler = () => new Response('origin-zip', { status: 200 });
+    const missing = await dispatch('https://johorstudio.com/s/api/zip', {
+      method: 'POST',
+      body: JSON.stringify({ albumSlug: SLUG }),
+    });
+    expect(await missing.text()).toBe('origin-zip');
+    expect(originCalls[0]?.body).toBe(JSON.stringify({ albumSlug: SLUG }));
+
+    await seed();
+    await (await mf.getR2Bucket('GALLERY')).put(O1, 'size-changed!!');
+    const changed = await dispatch('https://johorstudio.com/s/api/zip', {
+      method: 'POST',
+      body: JSON.stringify({ albumSlug: SLUG }),
+    });
+    expect(await changed.text()).toBe('origin-zip');
+
+    await seed({ zip: { allowDownload: false, missing: 0, files: [] } });
+    const disabled = await dispatch('https://johorstudio.com/s/api/zip', {
+      method: 'POST',
+      body: JSON.stringify({ albumSlug: SLUG }),
+    });
+    expect(disabled.status).toBe(403);
+  });
+
+  it('accepts offline objects from the NAS and rejects other keys or types', async () => {
+    const put = (key: string, headers: Record<string, string>) =>
+      dispatch(`https://johorstudio.com/s/_r2/${key}`, {
+        method: 'PUT',
+        body: '{}',
+        headers: { 'x-upload-secret': UPLOAD_SECRET, ...headers },
+      });
+    expect((await put(`m/${SLUG}.json`, { 'content-type': 'application/json', 'cache-control': 'no-store' })).status).toBe(201);
+    expect((await put('w/current.json', { 'content-type': 'application/json', 'cache-control': 'no-store' })).status).toBe(201);
+    expect(
+      (await put(`w/${'a'.repeat(16)}/_app/immutable/x.js`, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=31536000, immutable',
+      })).status,
+    ).toBe(201);
+    expect((await put(`m/${SLUG}.json`, { 'content-type': 'text/x-shellscript' })).status).toBe(415);
+    expect((await put('m/UPPER.json', { 'content-type': 'application/json' })).status).toBe(400);
+    expect((await put('w/notahash/x.js', { 'content-type': 'text/javascript' })).status).toBe(400);
   });
 });
 

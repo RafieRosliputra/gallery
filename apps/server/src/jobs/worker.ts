@@ -1,6 +1,7 @@
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import type { Pool } from 'pg';
 import type { PgBoss } from 'pg-boss';
 import { r2Key } from '../api/urls.js';
@@ -129,18 +130,24 @@ export async function processR2Job(options: R2JobOptions): Promise<void> {
     // that already holds these rows, so its S3 delete lands before our upload.
     await pool.query('DELETE FROM r2_delete WHERE key = ANY($1::text[])', [keys]);
     await uploader.upload(asset.deriv_key, options.dataDir);
+    let origSize: number | null = null;
+    let origCrc: number | null = null;
     if (origKey && uploader.uploadOriginal) {
+      const body = await readFile(sourceFile);
+      origSize = body.byteLength;
+      origCrc = crc32(body);
       await uploader.uploadOriginal({
-        file: sourceFile,
+        body,
         key: origKey,
         mime: asset.mime,
         filename: path.posix.basename(asset.path),
       });
     }
     const updated = await pool.query(
-      `UPDATE asset SET r2_ok = true, r2_orig_key = $3, r2_until = now() + ${r2TtlSql()}
+      `UPDATE asset SET r2_ok = true, r2_orig_key = $3, orig_size = $4, orig_crc32 = $5,
+              r2_until = now() + ${r2TtlSql()}
        WHERE id = $1 AND deriv_key = $2 AND deleted_at IS NULL`,
-      [asset.id, asset.deriv_key, origKey],
+      [asset.id, asset.deriv_key, origKey, origSize, origCrc],
     );
     if (updated.rowCount === 0) {
       // Changed or deleted on the NAS while uploading: take the new copy down again.

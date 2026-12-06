@@ -12,6 +12,8 @@ import {
 import { createScanController, type ScanController } from './scan/controller.js';
 import { hotAlbumFolders } from './scan/hot-folders.js';
 import { watchFolders } from './scan/watch.js';
+import { startOfflineSync } from './offline/manifest.js';
+import { createUploader } from './r2/uploader.js';
 
 const config = loadConfig();
 const pool = new Pool({
@@ -75,10 +77,12 @@ if (scan && config.scanIntervalMin > 0) {
 }
 
 let stopWatch: () => void = () => undefined;
+let stopOffline: () => void = () => undefined;
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'shutting down');
   stopWatch();
+  stopOffline();
   scan?.stop();
   await app.close();
   await boss?.stop({ graceful: false }).catch(() => undefined);
@@ -102,6 +106,20 @@ try {
   app.log.error({ err: error }, 'failed to start server');
   await pool.end();
   process.exit(1);
+}
+
+// Offline copy (album manifests + SPA shell) in R2, so the Worker can serve the
+// gallery and its ZIPs while the NAS is off. Only with a CDN (R2 public domain).
+const offlineUploader = config.cdnBase ? createUploader(config) : undefined;
+if (offlineUploader?.putObject) {
+  stopOffline = startOfflineSync({
+    app,
+    pool,
+    uploader: offlineUploader,
+    webDir: config.webDir,
+    ...(config.originSecret ? { originSecret: config.originSecret } : {}),
+    logger: { info: (message) => app.log.info(message), error: (message) => app.log.error(message) },
+  });
 }
 
 // Only after the server listens: watching must never delay or block the start.

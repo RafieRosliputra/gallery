@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import {
   CreateBucketCommand,
   HeadBucketCommand,
@@ -294,14 +295,15 @@ describe('R2 sync (pg)', () => {
     for (const id of [inAlbum, outside]) {
       await processR2Job({ pool, uploader, dataDir, sourceRoot, assetId: id, r2KeySalt: SALT });
     }
-    expect(originals).toEqual([
-      {
-        file: path.join(sourceRoot, 'Tadika Contoh/g.jpg'),
-        key: expectedOrig,
-        mime: 'image/jpeg',
-        filename: 'g.jpg',
-      },
-    ]);
+    expect(originals).toHaveLength(1);
+    expect(originals[0]).toMatchObject({ key: expectedOrig, mime: 'image/jpeg', filename: 'g.jpg' });
+    const sourceBytes = await readFile(path.join(sourceRoot, 'Tadika Contoh/g.jpg'));
+    expect(originals[0]?.body.equals(sourceBytes)).toBe(true);
+    const meta = await pool.query<{ size: string; crc: string }>(
+      'SELECT orig_size::text AS size, orig_crc32::text AS crc FROM asset WHERE id = $1',
+      [inAlbum],
+    );
+    expect(meta.rows[0]).toEqual({ size: String(sourceBytes.byteLength), crc: String(crc32(sourceBytes)) });
     expect(await outbox()).toEqual([]);
     expect((await r2State(inAlbum)).r2_orig_key).toBe(expectedOrig);
     const out = await r2State(outside);
@@ -338,7 +340,12 @@ describe('R2 sync (pg)', () => {
     await writeWebp(path.join(directory, '1600.webp'), 160, 100);
     const file = path.join(sourceRoot, 'orig.jpg');
     await writeJpeg(file, 64, 48);
-    await uploader.uploadOriginal?.({ file, key: 'o/test-orig.jpg', mime: 'image/jpeg', filename: 'DSC é.jpg' });
+    await uploader.uploadOriginal?.({
+      body: await readFile(file),
+      key: 'o/test-orig.jpg',
+      mime: 'image/jpeg',
+      filename: 'DSC é.jpg',
+    });
 
     const client = s3Client(r2);
     const head = await client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: 'o/test-orig.jpg' }));

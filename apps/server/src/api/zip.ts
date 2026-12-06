@@ -69,7 +69,7 @@ async function fileExists(file: string): Promise<boolean> {
   }
 }
 
-function zipEntryName(relativePath: string, mime: string, used: Set<string>): string {
+export function zipEntryName(relativePath: string, mime: string, used: Set<string>): string {
   const base = path.posix.basename(relativePath.split(path.sep).join('/'));
   const fallbackExtension = mime === 'image/webp' ? '.webp' : '.jpg';
   const safe = base === '' || base === '.' || base === '..' ? `photo${fallbackExtension}` : base;
