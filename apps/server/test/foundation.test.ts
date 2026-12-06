@@ -22,6 +22,7 @@ describe('db/migrations/001_init.sql', () => {
       '009_album_sort.sql',
       '010_date_fix.sql',
       '011_r2_cache.sql',
+      '012_r2_sync.sql',
     ]);
     pool = createPool();
   });
@@ -55,7 +56,7 @@ describe('db/migrations/001_init.sql', () => {
   it('is idempotent on a second run', async () => {
     const result = await runMigrations({ databaseUrl: requireTestDatabaseUrl() });
     expect(result.applied).toEqual([]);
-    expect(result.alreadyApplied).toBe(11);
+    expect(result.alreadyApplied).toBe(12);
   });
 
   it('rejects slugs outside [a-z0-9-]{3,60}', async () => {

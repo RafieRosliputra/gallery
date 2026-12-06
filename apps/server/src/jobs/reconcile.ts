@@ -7,6 +7,8 @@ export interface ReconcileOptions {
   pool: Pool;
   boss: PgBoss;
   r2Enabled: boolean;
+  /** Originals go to R2 too (S3 mode + R2_KEY_SALT): recent album photos without one are re-pushed. */
+  originals?: boolean;
   /** Refill only when fewer than this many jobs are waiting or running. */
   lowWater?: number;
   /** Assets queued per refill. */
@@ -66,7 +68,13 @@ export async function reconcile(options: ReconcileOptions): Promise<ReconcileRes
       `UPDATE asset SET r2_queued_at = now()
        WHERE id IN (
          SELECT id FROM asset
-         WHERE deleted_at IS NULL AND thumb_ok = true AND r2_ok = false
+         WHERE deleted_at IS NULL AND thumb_ok = true
+           AND (r2_ok = false${
+             options.originals
+               ? ` OR (r2_orig_key IS NULL AND folder_id IN (
+                     SELECT s.fid FROM album al CROSS JOIN LATERAL album_scope(al.id) s))`
+               : ''
+           })
            AND (r2_queued_at IS NULL OR r2_queued_at < now() - make_interval(mins => $1))
            AND ${recentSql(R2_RECENT_DAYS)}
          ORDER BY id DESC

@@ -136,7 +136,7 @@ export async function fetchAssetPage(options: AssetPageOptions): Promise<AssetPa
     order === 'name' ? 'path ASC, id ASC' : order === 'taken' ? 'taken_at ASC, id ASC' : 'taken_at DESC, id DESC';
 
   const { rows } = await options.pool.query<AssetRow & { path: string }>(
-    `SELECT id, deriv_key, w, h, taken_at, camera, thumbhash, mime, path, ${r2LiveSql()} AS r2_live
+    `SELECT id, deriv_key, w, h, taken_at, camera, thumbhash, mime, path, ${r2LiveSql()} AS r2_live, r2_orig_key
      FROM asset
      WHERE ${where.join(' AND ')}
      ORDER BY ${orderBy}

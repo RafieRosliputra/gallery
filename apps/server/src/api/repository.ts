@@ -116,7 +116,7 @@ export interface AssetFileRow extends AssetRow {
 export async function findAssetFile(pool: Pool, id: string): Promise<AssetFileRow | null> {
   const { rows } = await pool.query<AssetFileRow>(
     `SELECT id, deriv_key, w, h, taken_at, camera, thumbhash, mime, path, hot_until, folder_id,
-            ${r2LiveSql()} AS r2_live
+            ${r2LiveSql()} AS r2_live, r2_orig_key
      FROM asset WHERE id = $1 AND deleted_at IS NULL`,
     [id],
   );

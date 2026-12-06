@@ -16,6 +16,8 @@ export interface AssetRow {
   path?: string;
   /** `r2_until > now()`: the R2 copy exists, so the CDN URL is safe to hand out. */
   r2_live?: boolean | null;
+  /** R2 key of the original, when it was pushed with the derivatives. */
+  r2_orig_key?: string | null;
 }
 
 /** SELECT expression for `AssetRow.r2_live` (pass the table alias if the query uses one). */
@@ -39,6 +41,7 @@ export function toAssetItem(row: AssetRow, thumbBase: string, albumSlug?: string
     preview: url('1600'),
   };
   if (albumSlug) item.original = originalUrl(row.id, albumSlug);
+  if (cdnBase && row.r2_live && row.r2_orig_key) item.originalCdn = `${cdnBase}/${row.r2_orig_key}`;
   if (row.path) item.name = path.posix.basename(row.path);
   return item;
 }

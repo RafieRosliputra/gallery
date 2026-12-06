@@ -27,6 +27,8 @@ export interface PublicApiDeps {
   enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
   /** Queue R2 pushes (re-push of an expired or never-pushed photo). */
   enqueueR2Pushes?: (assetIds: string[]) => Promise<number>;
+  /** Originals go to R2 too: an album photo without a cached original is re-pushed. */
+  r2Originals?: boolean;
 }
 
 /**
@@ -57,7 +59,7 @@ export async function requestR2Pushes(deps: PublicApiDeps, assetIds: string[]): 
   const { rows } = await deps.pool.query<{ id: string }>(
     `UPDATE asset SET r2_queued_at = now()
      WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL AND thumb_ok = true
-       AND NOT ${r2LiveSql()}
+       AND (NOT ${r2LiveSql()}${deps.r2Originals ? ' OR r2_orig_key IS NULL' : ''})
        AND (r2_queued_at IS NULL OR r2_queued_at < now() - interval '15 minutes')
      RETURNING id::text AS id`,
     [assetIds],

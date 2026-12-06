@@ -111,6 +111,7 @@ function toAsset(wire: WireAsset): Asset {
     takenAt: wire.takenAt,
     camera: wire.camera,
     ...(wire.original ? { original: wire.original } : {}),
+    ...(wire.originalCdn ? { originalCdn: wire.originalCdn } : {}),
     ...(wire.name ? { name: wire.name } : {})
   };
 }

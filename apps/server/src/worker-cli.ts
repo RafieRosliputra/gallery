@@ -1,7 +1,9 @@
 import { Pool } from 'pg';
 import { loadConfig } from './config.js';
+import { startR2Maintenance } from './jobs/r2-maintenance.js';
 import { startReconciler } from './jobs/reconcile.js';
 import { startWorker } from './jobs/worker.js';
+import { createPurger } from './r2/purge.js';
 import { createUploader } from './r2/uploader.js';
 
 const config = loadConfig();
@@ -24,6 +26,7 @@ const boss = await startWorker({
   dataDir: config.dataDir,
   thumbConcurrency: config.thumbConcurrency,
   ...(uploader ? { uploader } : {}),
+  ...(config.r2KeySalt ? { r2KeySalt: config.r2KeySalt } : {}),
 });
 
 console.info(
@@ -32,11 +35,32 @@ console.info(
 );
 
 // Re-feeds work lost across restarts (assets still without thumbnails / R2 copies).
-const stopReconciler = startReconciler({ pool, boss, r2Enabled: Boolean(uploader), intervalSeconds: 60 });
+const originalsToR2 = Boolean(config.r2KeySalt && uploader?.uploadOriginal);
+const stopReconciler = startReconciler({
+  pool,
+  boss,
+  r2Enabled: Boolean(uploader),
+  originals: originalsToR2,
+  intervalSeconds: 60,
+});
+
+// R2 is a cache: expire old copies and take down changed/deleted files (+ CDN purge).
+const stopR2Maintenance = uploader
+  ? startR2Maintenance({
+      pool,
+      uploader,
+      ...(config.purge ? { purge: createPurger(config.purge) } : {}),
+      ...(config.cdnBase ? { cdnBase: config.cdnBase } : {}),
+    })
+  : () => undefined;
+console.info(
+  `worker: originals=${originalsToR2 ? 'r2' : 'nas'} purge=${config.purge ? 'on' : 'off'}`,
+);
 
 async function shutdown(signal: string): Promise<void> {
   console.info(`worker: ${signal}, draining`);
   stopReconciler();
+  stopR2Maintenance();
   await boss.stop({ graceful: true, timeout: 30_000 });
   await pool.end();
 }

@@ -20,6 +20,13 @@ export interface WorkerUploadConfig {
   secret: string;
 }
 
+/** Cloudflare cache purge for the CDN domain (CF_ZONE_ID + CF_PURGE_TOKEN). */
+export interface PurgeConfig {
+  zoneId: string;
+  /** API token with Zone > Cache Purge only. Never committed or logged. */
+  token: string;
+}
+
 export interface Config {
   host: string;
   port: number;
@@ -46,6 +53,11 @@ export interface Config {
   thumbBase: string;
   /** R2 public domain (CDN_BASE); assets with a live R2 copy get `<cdnBase>/t/<derivKey>/<size>.webp`. */
   cdnBase?: string;
+  /** R2_KEY_SALT: secret for original object keys (`o/<hmac>.<ext>`); unset = originals stay on the NAS. */
+  r2KeySalt?: string;
+  purge?: PurgeConfig;
+  /** SCAN_WATCH: watch the source folders and scan ~10 s after a change (default on). */
+  scanWatch: boolean;
   /** IANA zone used for month/folder buckets. */
   timezone: string;
   r2Mode: R2Mode;
@@ -198,6 +210,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const r2Selection = loadR2Mode(env, r2);
   const originSecret = env.ORIGIN_SECRET?.trim();
   const cdnBase = parseCdnBase(env.CDN_BASE);
+  const r2KeySalt = env.R2_KEY_SALT?.trim();
+  if (r2KeySalt !== undefined && r2KeySalt !== '' && r2KeySalt.length < 16) {
+    throw new Error('R2_KEY_SALT must be at least 16 characters');
+  }
+  const purge = loadPurgeConfig(env);
 
   return {
     host: env.HOST ?? '0.0.0.0',
@@ -220,7 +237,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(r2Selection.workerUpload ? { workerUpload: r2Selection.workerUpload } : {}),
     ...(originSecret ? { originSecret } : {}),
     ...(cdnBase ? { cdnBase } : {}),
+    ...(r2KeySalt ? { r2KeySalt } : {}),
+    ...(purge ? { purge } : {}),
+    scanWatch: booleanFlag('SCAN_WATCH', env.SCAN_WATCH, true),
   };
+}
+
+/** Both or neither: a half-configured purge is an error, not a silent no-op. */
+export function loadPurgeConfig(env: NodeJS.ProcessEnv): PurgeConfig | undefined {
+  const zoneId = env.CF_ZONE_ID?.trim() ?? '';
+  const token = env.CF_PURGE_TOKEN?.trim() ?? '';
+  if (zoneId === '' && token === '') return undefined;
+  if (zoneId === '' || token === '') throw new Error('CF_ZONE_ID and CF_PURGE_TOKEN must be set together');
+  if (!/^[a-f0-9]{32}$/.test(zoneId)) throw new Error('CF_ZONE_ID must be a 32-character hex zone id');
+  return { zoneId, token };
 }
 
 const MOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/;
