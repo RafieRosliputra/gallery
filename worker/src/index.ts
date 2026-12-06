@@ -4,9 +4,14 @@
 // - POST /s/_r2/_delete         → R2 delete {keys} + CDN purge, requires X-Upload-Secret
 // - everything else            → origin app on tnas via Workers VPC (Cloudflare Tunnel), never public
 //
+// - origin down → public API, SPA shell and ZIPs from the offline copy in R2 (offline.ts)
+// - POST /s/api/zip → ZIP straight from R2 when every original is cached there
+//
 // Secrets (wrangler secret put, never committed): UPLOAD_SECRET, ORIGIN_SECRET,
 // CF_PURGE_TOKEN (optional; Zone > Cache Purge only). Vars: CDN_BASE, CF_ZONE_ID.
 // No public origin hostname exists; ORIGIN is a Workers VPC service binding.
+import { offlineApi, offlineShell, offlineUnavailable, parseZipBody, r2Zip } from './offline';
+
 export interface Env {
   ORIGIN: { fetch: typeof fetch };
   GALLERY: R2Bucket;
@@ -28,6 +33,13 @@ const ORIGINAL_KEY = /^o\/[a-f0-9]{40}\.[a-z0-9]{1,5}$/;
 /** Workers Paid accepts 100 MB request bodies; keep a margin. */
 const MAX_ORIGINAL_BYTES = 95 * 1024 * 1024;
 const DELETE_PATH = '/s/_r2/_delete';
+/** Offline copy pushed by the NAS: album/client manifests and the SPA shell. */
+const MANIFEST_KEY = /^m\/[a-z0-9-]{3,60}\.json$/;
+const WEB_KEY = /^w\/(current\.json|[a-f0-9]{16}\/[A-Za-z0-9._@-]+(\/[A-Za-z0-9._@-]+)*)$/;
+const MAX_OFFLINE_BYTES = 25 * 1024 * 1024;
+const OFFLINE_TYPES = /^(text\/(html|css|javascript|plain)|application\/(json|javascript|manifest\+json|octet-stream)|image\/[a-z0-9.+-]+|font\/[a-z0-9.+-]+)(;\s*charset=utf-8)?$/i;
+/** Origin statuses that mean "NAS/tunnel unavailable" rather than an app answer. */
+const ORIGIN_DOWN = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 const MAX_DELETE_KEYS = 1000;
 const PURGE_BATCH = 30;
 const THUMB_PATH = '/s/t/';
@@ -98,7 +110,10 @@ async function deleteKeys(req: Request, env: Env): Promise<Response> {
     !Array.isArray(keys) ||
     keys.length === 0 ||
     keys.length > MAX_DELETE_KEYS ||
-    !keys.every((key) => typeof key === 'string' && (DERIVATIVE_KEY.test(key) || ORIGINAL_KEY.test(key)))
+    !keys.every(
+      (key) =>
+        typeof key === 'string' && (DERIVATIVE_KEY.test(key) || ORIGINAL_KEY.test(key) || MANIFEST_KEY.test(key)),
+    )
   ) {
     return text('bad keys', 400);
   }
@@ -132,8 +147,38 @@ async function deleteKeys(req: Request, env: Env): Promise<Response> {
   });
 }
 
+/** Offline copy object (manifest or web shell file), buffered (small). */
+async function putOffline(req: Request, env: Env, key: string): Promise<Response> {
+  const contentType = req.headers.get('content-type') ?? '';
+  if (!OFFLINE_TYPES.test(contentType)) return text('bad content type', 415);
+  const cacheControl = req.headers.get('cache-control') ?? 'no-store';
+  if (!/^(no-store|public, max-age=\d{1,8}(, immutable)?)$/.test(cacheControl)) return text('bad cache control', 400);
+  const declaredLength = Number(req.headers.get('content-length') ?? '0');
+  if (declaredLength > MAX_OFFLINE_BYTES) return text('payload too large', 413);
+  try {
+    const body = await req.arrayBuffer();
+    if (body.byteLength > MAX_OFFLINE_BYTES) return text('payload too large', 413);
+    await env.GALLERY.put(key, body, { httpMetadata: { contentType, cacheControl } });
+  } catch {
+    return text('storan tidak dapat ditulis', 502);
+  }
+  return text('ok', 201);
+}
+
+/** The NAS is unreachable: answer from the offline copy in R2 when possible. */
+async function offline(req: Request, env: Env, url: URL): Promise<Response> {
+  if (url.pathname.startsWith('/s/api/')) {
+    return req.method === 'GET' || req.method === 'HEAD' ? offlineApi(env, url) : offlineUnavailable();
+  }
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const shell = await offlineShell(env, url).catch(() => null);
+    if (shell) return shell;
+  }
+  return text('Galeri tidak dapat dicapai buat masa ini.', 502);
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
 
@@ -149,6 +194,9 @@ export default {
       if (req.method !== 'PUT') return text('method not allowed', 405);
       const key = p.slice(UPLOAD_PATH.length);
       if (ORIGINAL_KEY.test(key)) return putOriginal(req, env, key);
+      if ((MANIFEST_KEY.test(key) || WEB_KEY.test(key)) && !key.split('/').includes('..')) {
+        return putOffline(req, env, key);
+      }
       if (!DERIVATIVE_KEY.test(key)) return text('bad key', 400);
       const declaredLength = Number(req.headers.get('content-length') ?? '0');
       if (declaredLength > MAX_UPLOAD_BYTES) return text('payload too large', 413);
@@ -187,10 +235,31 @@ export default {
       }
     }
 
-    try {
-      return await toOrigin(req, env, url);
-    } catch {
-      return text('Galeri tidak dapat dicapai buat masa ini.', 502);
+    if (req.method === 'POST' && p === '/s/api/zip') {
+      const raw = await req.text();
+      const zipRequest = parseZipBody(raw);
+      if (zipRequest) {
+        const fromR2 = await r2Zip(env, zipRequest, ctx ? (promise) => ctx.waitUntil(promise) : undefined).catch(
+          () => null,
+        );
+        if (fromR2) return fromR2;
+      }
+      try {
+        return await toOrigin(new Request(req, { body: raw }), env, url);
+      } catch {
+        return offlineUnavailable();
+      }
     }
+
+    let response: Response;
+    try {
+      response = await toOrigin(req, env, url);
+    } catch {
+      return offline(req, env, url);
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && ORIGIN_DOWN.has(response.status)) {
+      return offline(req, env, url);
+    }
+    return response;
   },
 };
