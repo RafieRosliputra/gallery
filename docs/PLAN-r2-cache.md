@@ -23,13 +23,13 @@ Owner: CLAUDE (spec) → DeepSeek (build, on PC i9) → CLAUDE (verify) → Rafi
 DRIFT vs SPEC (needs SPEC update when built):
 - SPEC: "Originals are never cached on Cloudflare" → now originals ARE cached in R2 (60 d / 30 d).
 - SPEC: thumbnails R2 lifecycle 60 d by **upload age** (`recency.ts`, bucket rule) → now 60 d for first push, 30 d for re-push, tracked per asset in DB.
-- SPEC phase 3 "SSD hot cache 30 d / 80 GB" → R2 takes this role for originals; SSD hot cache can be dropped or kept as tnas-side read cache. CLAUDE recommends: drop (one cache, not two).
+- SPEC phase 3 "SSD hot cache 30 d / 80 GB" → **kept** (Rafi 2026-12-06). SSD hot cache = fast tnas-side source for pushes/re-pushes and origin fallback; R2 = edge cache. Two caches, separate expiry.
 
 ## 3. Target design
 
 ```
 visitor ──HTML/API──▶ Worker (johorstudio.com/s/*) ──VPC tunnel──▶ app on tnas   (few req / visit)
-visitor ──images────▶ img.<domain>/<key>  ── R2 public custom domain + CDN      (0 Worker req)
+visitor ──images────▶ cdn.johorstudio.com/<key>  ── R2 public custom domain + CDN      (0 Worker req)
 tnas app ──push/delete──▶ R2 (S3 API, R2_MODE=s3)                               (no Worker)
 ```
 
@@ -54,7 +54,8 @@ tnas app ──push/delete──▶ R2 (S3 API, R2_MODE=s3)                     
 - Watcher on the source mount (chokidar / inotify, read-only) → triggers incremental scan of that folder within ~10 s. Periodic full rescan stays as safety net.
 - Add / edit: new derivKey → push (if album is "hot") ; old key → `r2_delete` outbox.
 - Move / rename: same as edit (new key, old key deleted).
-- Delete on tnas: asset `deleted_at` set → all its keys to outbox with `due_at = now() + 7 days` (soft delete, follows Rafi's never-delete-at-once rule; the public URL stops being handed out at once).
+- Delete on tnas: asset `deleted_at` set → all its keys to outbox with `due_at = now()` (**immediate**, Rafi 2026-12-06). After R2 delete, purge the CDN URL (Cloudflare purge-by-URL API, token with Cache Purge only) so the edge copy goes too.
+- Same purge after edit/move for the old key.
 - Source stays read-only (AGENTS §2.8): the app only reads source, writes only to R2 + DB.
 
 ### 3.5 Expiry
@@ -63,9 +64,11 @@ tnas app ──push/delete──▶ R2 (S3 API, R2_MODE=s3)                     
 - Outbox worker deletes from R2 (S3 DeleteObjects, batches of 1000).
 - Remove the age-based bucket lifecycle rule once the DB-driven expiry is live (else it deletes re-pushed files early). Keep a **90-day** bucket rule as a safety net for orphans.
 
-### 3.6 tnas offline
-- Images keep working from R2. HTML/API still come from tnas → page fails when tnas is down.
-- Optional phase B: Worker caches the album JSON in R2 (`m/<slug>.json`) and serves it when origin is down. Not in phase A.
+### 3.6 tnas offline (required — Rafi: ZIP must work with tnas OFF)
+- tnas pushes an album manifest `m/<slug>.json` (asset list, keys, sizes, allow_download) to R2 on every album change.
+- Worker: origin down/timeout (3 s) → serve album page + API from the manifest in R2.
+- ZIP: Worker builds a **streamed STORE (no compression) ZIP** from R2 originals listed in the manifest (JPEG/WebP need no compression; low CPU). 1 Worker request per ZIP.
+- Limit: works only while originals are in R2 (60 d / 30 d). Expired + tnas OFF → clear message "Fail sedang disediakan, cuba sebentar lagi", no broken ZIP.
 
 ## 4. Cost check (R2 Standard, Cloudflare pricing 2026-12)
 - Storage USD 0.015 / GB-month, first 10 GB free. Class A 1M/mo free, Class B 10M/mo free, egress free.
@@ -78,7 +81,7 @@ tnas app ──push/delete──▶ R2 (S3 API, R2_MODE=s3)                     
 
 | # | Task | Acceptance |
 |---|---|---|
-| T1 | R2 custom domain `img.<domain>` (Rafi creates in dashboard) + `CDN_BASE` env | `curl -I` on a known key → 200 from R2, `cf-cache-status` present |
+| T1 | R2 custom domain `cdn.johorstudio.com` (Rafi creates in dashboard) + `CDN_BASE` env | `curl -I` on a known key → 200 from R2, `cf-cache-status` present |
 | T2 | Migration 00X + `r2_until`, `r2_pushes`, `r2_orig_ok`, `r2_delete` | migration test on real Postgres |
 | T3 | Server URL selection (3.3) + re-push enqueue | vitest: hot → CDN URL, expired → fallback + job queued |
 | T4 | Originals push (allow_download only) + HMAC key | vitest + no original pushed for allow_download=false |
@@ -86,10 +89,14 @@ tnas app ──push/delete──▶ R2 (S3 API, R2_MODE=s3)                     
 | T6 | Expiry job (3.5) + remove age lifecycle | vitest with fake clock: 60 d / 30 d |
 | T7 | Web lazy load | Playwright: album of 300 → < 40 image requests before scroll |
 | T8 | Worker: keep `/s/t/*` fallback, drop nothing else | worker tests green; Worker req per album view ≤ 5 |
+| T9 | Album manifest push + Worker offline fallback (3.6) | miniflare: origin down → album page served from manifest |
+| T10 | Worker ZIP from R2 (STORE, streamed) | miniflare: 200-file album → valid ZIP, `unzip -t` OK, origin never called |
+| T11 | CDN purge after delete/move (3.4) | vitest: delete → R2 DeleteObjects + purge call with old URL |
 
-Deploy order: T1 → T2 → T3+T7 (biggest win) → T4 → T5 → T6. Rafi approves each live change.
+Deploy order: T1 → T2 → T3+T7 (biggest win) → T4 → T5+T11 → T6 → T9 → T10. Rafi approves each live change.
 
-## 6. Open questions (Rafi)
-1. CDN hostname: `img.johorstudio.com`? (SPEC open item 1)
-2. Keep SSD hot cache (phase 3) or drop it?
-3. ZIP download stays on tnas (needs tnas online) — OK?
+## 6. Decided (Rafi 2026-12-06)
+1. CDN hostname: `cdn.johorstudio.com`.
+2. SSD hot cache (phase 3): keep, alongside R2.
+3. ZIP must work with tnas OFF → T9 + T10.
+4. Delete on tnas → R2 delete + CDN purge immediately (no 7-day delay). Risk accepted: a mistaken delete on tnas removes the client copy at once; tnas snapshots are the undo.
