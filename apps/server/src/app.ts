@@ -32,6 +32,8 @@ export interface AppOptions {
   /** SCAN_EXCLUDE names (lower-case); hidden from the admin folder tree. */
   excludeDirectories?: string[];
   triggerScan?: () => Promise<boolean>;
+  /** Album "Rescan folder": scan only these folders. */
+  triggerRootsScan?: (roots: { path: string; recursive: boolean }[]) => Promise<boolean>;
   /** Queue thumbnails ahead of the backlog (admin "generate now"). */
   enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
   /** Queue R2 pushes for photos shown without a live R2 copy. */
@@ -110,6 +112,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     r2Enabled: options.r2Enabled ?? false,
     excludeDirectories: options.excludeDirectories ?? [],
     ...(options.triggerScan ? { triggerScan: options.triggerScan } : {}),
+    ...(options.triggerRootsScan ? { triggerRootsScan: options.triggerRootsScan } : {}),
     ...(options.enqueueUrgentThumbs ? { enqueueUrgentThumbs: options.enqueueUrgentThumbs } : {}),
   });
   registerWebStatic(app, { root: webDir });

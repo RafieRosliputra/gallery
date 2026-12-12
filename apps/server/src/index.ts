@@ -64,7 +64,7 @@ const app = buildApp({
   excludeDirectories: config.scanExclude,
   ...(config.originSecret ? { originSecret: config.originSecret } : {}),
   ...(config.sourceRoot ? { sourceRoot: config.sourceRoot } : {}),
-  ...(scan ? { triggerScan: () => scan.trigger() } : {}),
+  ...(scan ? { triggerScan: () => scan.trigger(), triggerRootsScan: (roots) => scan.triggerRoots(roots) } : {}),
   ...(boss ? { enqueueUrgentThumbs: (ids: string[]) => enqueueThumbnails(boss!, ids, URGENT_PRIORITY) } : {}),
   ...(boss && config.r2Mode !== 'off'
     ? { enqueueR2Pushes: (ids: string[]) => enqueueR2Uploads(boss!, ids, R2_REPUSH_PRIORITY) }

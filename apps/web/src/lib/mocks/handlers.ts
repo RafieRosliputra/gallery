@@ -423,6 +423,7 @@ export const handlers = [
   }),
 
   http.post(`${API}/admin/rescan`, () => (isAdmin() ? json({ started: true }, 202) : unauthorised())),
+  http.post(`${API}/admin/albums/:id/rescan`, () => (isAdmin() ? json({ started: true, folders: 1 }, 202) : unauthorised())),
 
   // --- generated placeholder photos --------------------------------------
   http.get(/\/s\/mock\/img\/.*/, ({ request }) => {

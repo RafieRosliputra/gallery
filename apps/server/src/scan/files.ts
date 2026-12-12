@@ -1,6 +1,6 @@
 import { opendir, lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { sourceMountsFor, toPosixPath } from './paths.js';
+import { resolveInside, sourceMountsFor, toPosixPath } from './paths.js';
 import { DEFAULT_SCAN_EXCLUDE } from './excludes.js';
 
 export const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.webp']);
@@ -53,6 +53,58 @@ export interface WalkOptions {
   onError?: (absolutePath: string, error: unknown) => void;
 }
 
+/** A folder (relative to SOURCE_ROOT, POSIX, never '.') to walk on its own. */
+export interface ScanRoot {
+  path: string;
+  /** false = only the files directly in `path`. */
+  recursive: boolean;
+}
+
+/** True when `assetPath` lies inside one of `roots` (same recursion rule as the walk). */
+export function isInScanRoots(assetPath: string, roots: readonly ScanRoot[]): boolean {
+  const directory = path.posix.dirname(assetPath);
+  return roots.some((root) =>
+    root.recursive ? directory === root.path || assetPath.startsWith(`${root.path}/`) : directory === root.path,
+  );
+}
+
+/**
+ * Walk only the given folders (an album's folders). Same filters as
+ * walkSourceFiles; files are yielded once even when roots overlap.
+ */
+export async function* walkScanRoots(
+  sourceRoot: string,
+  roots: readonly ScanRoot[],
+  options: WalkOptions = {},
+): AsyncGenerator<SourceFile> {
+  const excluded = new Set(
+    (options.excludeDirectories ?? DEFAULT_SCAN_EXCLUDE).map((name) => name.trim().toLowerCase()),
+  );
+  const yielded = new Set<string>();
+  for (const root of roots) {
+    let absoluteRoot: string;
+    try {
+      absoluteRoot = resolveInside(sourceRoot, root.path);
+    } catch (error) {
+      options.onError?.(root.path, error);
+      continue;
+    }
+    let camera: string | null = null;
+    for (const segment of root.path.split('/')) camera = cameraFromDirectoryName(segment) ?? camera;
+    for await (const file of walkDirectory(absoluteRoot, '', camera, {
+      ...options,
+      excluded,
+      shadowed: new Set(),
+      recursive: root.recursive,
+    })) {
+      const relativePath = `${root.path}/${file.relativePath}`;
+      if (yielded.has(relativePath)) continue;
+      yielded.add(relativePath);
+      yield { ...file, relativePath };
+    }
+  }
+}
+
 /**
  * Depth-first walk of the read-only source root. Symlinks are never followed,
  * dotfiles/`@eaDir`/`Thumbs.db` are skipped, and only .jpg/.jpeg/.webp are yielded.
@@ -76,6 +128,8 @@ interface ResolvedWalkOptions extends WalkOptions {
   excluded: ReadonlySet<string>;
   /** Top-level names replaced by a source mount. */
   shadowed: ReadonlySet<string>;
+  /** false = do not descend into subdirectories. Default true. */
+  recursive?: boolean;
 }
 
 async function* walkDirectory(
@@ -105,6 +159,7 @@ async function* walkDirectory(
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
+      if (options.recursive === false) continue;
       if (isIgnoredDirectoryName(entry.name, options.excluded)) continue;
       if (relativeDirectory === '' && options.shadowed.has(entry.name)) continue;
       const childRelative = relativeDirectory === '' ? entry.name : path.join(relativeDirectory, entry.name);

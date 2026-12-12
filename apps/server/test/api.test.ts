@@ -42,6 +42,7 @@ describe('public and admin API', () => {
   let ids: Ids;
   let scanCalls = 0;
   let scanResult = true;
+  let rootsCalls: { path: string; recursive: boolean }[][] = [];
 
   beforeAll(async () => {
     await resetAndMigrate();
@@ -61,6 +62,10 @@ describe('public and admin API', () => {
       r2Enabled: true,
       triggerScan: async () => {
         scanCalls += 1;
+        return scanResult;
+      },
+      triggerRootsScan: async (roots) => {
+        rootsCalls.push(roots);
         return scanResult;
       },
     });
@@ -757,6 +762,35 @@ describe('public and admin API', () => {
       headers: { cookie: ids.adminCookie },
     });
     expect(running.statusCode).toBe(409);
+  });
+
+  it('rescans only the album folders, 401/404/409 otherwise', async () => {
+    scanCalls = 0;
+    rootsCalls = [];
+    scanResult = true;
+    const albumId = (await pool.query<{ id: string }>("SELECT id::text AS id FROM album WHERE slug = 'album-a'")).rows[0]?.id;
+    const url = `/s/api/admin/albums/${albumId}/rescan`;
+
+    const anonymous = await app.inject({ method: 'POST', url });
+    expect(anonymous.statusCode).toBe(401);
+
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/s/api/admin/albums/999999/rescan',
+      headers: { cookie: ids.adminCookie },
+    });
+    expect(missing.statusCode).toBe(404);
+
+    const started = await app.inject({ method: 'POST', url, headers: { cookie: ids.adminCookie } });
+    expect(started.statusCode).toBe(202);
+    expect(started.json()).toEqual({ started: true, folders: 1 });
+    expect(rootsCalls).toEqual([[{ path: 'Klien Demo/Album A', recursive: true }]]);
+    expect(scanCalls).toBe(0);
+
+    scanResult = false;
+    const busy = await app.inject({ method: 'POST', url, headers: { cookie: ids.adminCookie } });
+    expect(busy.statusCode).toBe(409);
+    scanResult = true;
   });
 
   it('reports status with r2Enabled and pendingR2 only when enabled', async () => {

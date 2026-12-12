@@ -19,6 +19,8 @@ export interface AdminApiDeps {
   /** Lower-case directory names hidden from the folder tree (SCAN_EXCLUDE). */
   excludeDirectories?: string[];
   triggerScan?: () => Promise<boolean>;
+  /** Scan only these folders (album "Rescan folder"); false when a scan is running. */
+  triggerRootsScan?: (roots: { path: string; recursive: boolean }[]) => Promise<boolean>;
   enqueueUrgentThumbs?: (assetIds: string[]) => Promise<number>;
 }
 
@@ -610,6 +612,30 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminApiDeps): v
     );
     const queued = rows.length > 0 ? await deps.enqueueUrgentThumbs(rows.map((row) => row.id)) : 0;
     return reply.send({ queued });
+  });
+
+  // "Rescan folder": scan only this album's folders, not the whole library.
+  app.post('/s/api/admin/albums/:id/rescan', async (request, reply) => {
+    const session = await guard(request, reply);
+    if (!session) return reply;
+    const id = parseBigIntId((request.params as { id: string }).id);
+    if (!id) return sendError(reply, 400, 'bad_id', 'Invalid id.');
+    if (!(await findAlbumById(deps.pool, id))) return sendError(reply, 404, 'not_found', NOT_FOUND_MESSAGE);
+    if (!deps.triggerRootsScan || !deps.triggerScan) {
+      return sendError(reply, 503, 'scan_unavailable', 'The scanner is not available in this process.');
+    }
+    const { rows } = await deps.pool.query<{ path: string; recursive: boolean }>(
+      `SELECT f.path, af.recursive FROM album_folder af JOIN folder f ON f.id = af.folder_id
+       WHERE af.album_id = $1 AND af.included ORDER BY f.path`,
+      [id],
+    );
+    if (rows.length === 0) return sendError(reply, 400, 'no_folders', 'This album has no folders yet.');
+    // A rule on the library root covers everything: that is a full scan.
+    const whole = rows.some((row) => row.path === '.' && row.recursive);
+    const roots = rows.filter((row) => row.path !== '.').map((row) => ({ path: row.path, recursive: row.recursive }));
+    const started = whole || roots.length === 0 ? await deps.triggerScan() : await deps.triggerRootsScan(roots);
+    if (!started) return sendError(reply, 409, 'scan_running', 'A scan is already running.');
+    return reply.code(202).send({ started: true, folders: rows.length });
   });
 
   // Folders the scanner saw move (newest first).

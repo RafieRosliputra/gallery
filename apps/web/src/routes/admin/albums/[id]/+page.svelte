@@ -18,6 +18,8 @@
   let thumbs = $state<ThumbProgress | null>(null);
   let thumbBusy = $state(false);
   let thumbNote = $state('');
+  let scanBusy = $state(false);
+  let scanNote = $state('');
   let deleting = $state(false);
   let stats = $state<{ assetCount: number; folderCount: number } | null>(null);
   let clientId = $state('');
@@ -139,6 +141,39 @@
       thumbNote = cause instanceof ApiError ? cause.message : 'Could not queue thumbnails. Try again.';
     } finally {
       thumbBusy = false;
+    }
+  }
+
+  async function rescanAlbum() {
+    if (scanBusy) return;
+    scanBusy = true;
+    scanNote = '';
+    try {
+      const result = await api.scanAlbumNow(id);
+      if (!result) scanNote = 'Still scanning. Check again in a minute.';
+      else {
+        const parts = [`${formatCount(result.added)} new`];
+        if (result.changed > 0) parts.push(`${formatCount(result.changed)} changed`);
+        if (result.deleted > 0) parts.push(`${formatCount(result.deleted)} removed`);
+        scanNote = `Done: ${parts.join(' · ')}.`;
+      }
+      thumbs = await api.getAlbumThumbs(id).catch(() => thumbs);
+      if (thumbs && thumbs.pending > 0) {
+        const again = async () => {
+          thumbs = await api.getAlbumThumbs(id).catch(() => thumbs);
+          if (thumbs && thumbs.pending > 0 && page.params.id === id) setTimeout(again, 5000);
+        };
+        setTimeout(again, 5000);
+      }
+    } catch (cause) {
+      scanNote =
+        cause instanceof ApiError && cause.status === 409
+          ? 'A scan is already running. Try again shortly.'
+          : cause instanceof ApiError
+            ? cause.message
+            : 'Could not scan the folder. Try again.';
+    } finally {
+      scanBusy = false;
     }
   }
 
@@ -303,6 +338,10 @@
           {thumbBusy ? 'Queuing…' : 'Generate thumbnails now'}
         </button>
         {#if thumbNote}<span class="muted">{thumbNote}</span>{/if}
+        <button class="force" type="button" onclick={rescanAlbum} disabled={scanBusy}>
+          {scanBusy ? 'Scanning…' : 'Rescan folder'}
+        </button>
+        {#if scanNote}<span class="muted">{scanNote}</span>{/if}
       </section>
 
       <section class="panel">
