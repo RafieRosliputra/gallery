@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { Pool } from 'pg';
 import { derivativeKey } from './deriv-key.js';
 import { readPhotoMetadata } from './exif.js';
-import { imageMimeType, walkSourceFiles } from './files.js';
+import { imageMimeType, isInScanRoots, walkScanRoots, walkSourceFiles, type ScanRoot } from './files.js';
 import { assertOutsideSource, toPosixPath } from './paths.js';
 import { removeDerivativeDirectory } from '../thumbs/generate.js';
 import { mergeMovedAssets, recordFolderMoves } from './moves.js';
@@ -25,6 +25,11 @@ export interface ScanOptions {
   dataDir: string;
   /** Directory names skipped at any depth. Defaults to SCAN_EXCLUDE. */
   excludeDirectories?: string[];
+  /**
+   * Only walk these folders (album rescan). Rows outside them are never marked
+   * deleted or moved. Absent = whole SOURCE_ROOT.
+   */
+  roots?: ScanRoot[];
   /** Called with asset ids that need a fresh thumbnail. */
   onAssetsChanged?: (assetIds: string[]) => Promise<void>;
   logger?: { info: (message: string) => void; error: (message: string) => void };
@@ -129,13 +134,17 @@ async function scanLibraryLocked(options: ScanOptions): Promise<ScanStats> {
     }
   };
 
+  const roots = options.roots;
+  const inScope = (assetPath: string): boolean => !roots || isInScanRoots(assetPath, roots);
+  const walkOptions = {
+    ...(options.excludeDirectories ? { excludeDirectories: options.excludeDirectories } : {}),
+    onError: (absolutePath: string, error: unknown) => {
+      walkErrors.push({ path: absolutePath, message: (error as Error).message });
+    },
+  };
+
   try {
-    for await (const file of walkSourceFiles(sourceRoot, {
-      ...(options.excludeDirectories ? { excludeDirectories: options.excludeDirectories } : {}),
-      onError: (absolutePath, error) => {
-        walkErrors.push({ path: absolutePath, message: (error as Error).message });
-      },
-    })) {
+    for await (const file of roots ? walkScanRoots(sourceRoot, roots, walkOptions) : walkSourceFiles(sourceRoot, walkOptions)) {
       stats.scanned += 1;
       seen.add(file.relativePath);
       const previous = existing.get(file.relativePath);
@@ -185,7 +194,10 @@ async function scanLibraryLocked(options: ScanOptions): Promise<ScanStats> {
     // Moved files keep their asset row (id, thumbnails, favourites).
     const recent = Date.now() - 30 * 24 * 60 * 60 * 1000;
     const missingIds = [...existing.entries()]
-      .filter(([assetPath, asset]) => !seen.has(assetPath) && (asset.deletedAt === null || asset.deletedAt.getTime() > recent))
+      .filter(
+        ([assetPath, asset]) =>
+          !seen.has(assetPath) && inScope(assetPath) && (asset.deletedAt === null || asset.deletedAt.getTime() > recent),
+      )
       .map(([, asset]) => asset.id);
     try {
       const merged = await mergeMovedAssets(pool, missingIds);
@@ -209,11 +221,17 @@ async function scanLibraryLocked(options: ScanOptions): Promise<ScanStats> {
       await recordError('scan', `move detection: ${(error as Error).message}`);
     }
 
-    const deleted = await pool.query(
-      `UPDATE asset SET deleted_at = now(), scanned_at = now()
-       WHERE deleted_at IS NULL AND path <> ALL($1::text[])`,
-      [[...seen]],
-    );
+    const deleted = roots
+      ? await pool.query(
+          `UPDATE asset SET deleted_at = now(), scanned_at = now()
+           WHERE deleted_at IS NULL AND path = ANY($1::text[])`,
+          [[...existing.keys()].filter((assetPath) => !seen.has(assetPath) && inScope(assetPath))],
+        )
+      : await pool.query(
+          `UPDATE asset SET deleted_at = now(), scanned_at = now()
+           WHERE deleted_at IS NULL AND path <> ALL($1::text[])`,
+          [[...seen]],
+        );
     stats.deleted = deleted.rowCount ?? 0;
 
     for (const oldKey of oldDerivKeys) {

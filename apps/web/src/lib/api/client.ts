@@ -694,6 +694,29 @@ export const api = {
 
   rescan() {
     return request<{ started: boolean }>('/admin/rescan', { method: 'POST' });
+  },
+
+  /**
+   * Scan only this album's folders and wait for the pass (max 2 min). Resolves
+   * with that pass's counts, or null when it did not finish in time.
+   */
+  async scanAlbumNow(albumId: string): Promise<{ added: number; changed: number; deleted: number } | null> {
+    const before = (await request<AdminStatusView>('/admin/status')).lastScanAt;
+    await request<{ started: boolean; folders: number }>(`/admin/albums/${encodeURIComponent(albumId)}/rescan`, {
+      method: 'POST'
+    });
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const status = await request<AdminStatusView>('/admin/status');
+      if (status.lastScanAt && status.lastScanAt !== before) {
+        const result = status.lastScan ?? { added: 0, changed: 0, deleted: 0 };
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('gallery:scanned', { detail: result }));
+        albumDetailCache.clear();
+        return { added: result.added, changed: result.changed, deleted: result.deleted };
+      }
+    }
+    return null;
   }
 };
 

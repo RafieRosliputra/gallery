@@ -91,3 +91,71 @@ describe('scan exclusions and advisory lock', () => {
     }
   }, 15_000);
 });
+
+describe('album-scoped scan (Rescan folder)', () => {
+  let pool: Pool;
+  let sourceRoot: string;
+  let dataDir: string;
+
+  beforeAll(async () => {
+    await resetAndMigrate();
+    pool = createPool(4);
+    sourceRoot = await mkdtemp(path.join(os.tmpdir(), 'scope-source-'));
+    dataDir = await mkdtemp(path.join(os.tmpdir(), 'scope-data-'));
+    await writeJpeg(path.join(sourceRoot, 'Klien/Album/a.jpg'), 40, 30);
+    await writeJpeg(path.join(sourceRoot, 'Klien/Lain/b.jpg'), 40, 30);
+    await writeJpeg(path.join(sourceRoot, 'Flat/c.jpg'), 40, 30);
+    await scanLibrary({ pool, sourceRoot, dataDir });
+  });
+
+  afterAll(async () => {
+    await pool.end();
+    await rm(sourceRoot, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it('adds new photos in the album folders and never touches rows outside them', async () => {
+    await writeJpeg(path.join(sourceRoot, 'Klien/Album/Cam 2/new.jpg'), 40, 30);
+    await writeJpeg(path.join(sourceRoot, 'Klien/Lain/outside-new.jpg'), 40, 30);
+    // A file outside the scope disappears: a scoped scan must not mark it deleted.
+    await rm(path.join(sourceRoot, 'Klien/Lain/b.jpg'));
+
+    const stats = await scanLibrary({
+      pool,
+      sourceRoot,
+      dataDir,
+      roots: [{ path: 'Klien/Album', recursive: true }],
+    });
+    expect(stats).toMatchObject({ scanned: 2, added: 1, deleted: 0, errors: 0 });
+
+    const { rows } = await pool.query<{ path: string; deleted: boolean; camera: string | null }>(
+      'SELECT path, deleted_at IS NOT NULL AS deleted, camera FROM asset ORDER BY path COLLATE "C"',
+    );
+    expect(rows).toEqual([
+      { path: 'Flat/c.jpg', deleted: false, camera: null },
+      { path: 'Klien/Album/Cam 2/new.jpg', deleted: false, camera: 'Cam 2' },
+      { path: 'Klien/Album/a.jpg', deleted: false, camera: null },
+      { path: 'Klien/Lain/b.jpg', deleted: false, camera: null },
+    ]);
+  });
+
+  it('marks deletions inside the scope and skips subfolders of a non-recursive root', async () => {
+    await rm(path.join(sourceRoot, 'Flat/c.jpg'));
+    await writeJpeg(path.join(sourceRoot, 'Flat/deep/d.jpg'), 40, 30);
+    const stats = await scanLibrary({
+      pool,
+      sourceRoot,
+      dataDir,
+      roots: [{ path: 'Flat', recursive: false }],
+    });
+    expect(stats).toMatchObject({ scanned: 0, added: 0, deleted: 1 });
+    const { rows } = await pool.query<{ path: string }>("SELECT path FROM asset WHERE path LIKE 'Flat/%' ORDER BY path");
+    expect(rows.map((row) => row.path)).toEqual(['Flat/c.jpg']);
+  });
+
+  it('a full scan still covers everything', async () => {
+    const stats = await scanLibrary({ pool, sourceRoot, dataDir });
+    expect(stats.added).toBe(2); // Klien/Lain/outside-new.jpg + Flat/deep/d.jpg
+    expect(stats.deleted).toBe(1); // Klien/Lain/b.jpg
+  });
+});
