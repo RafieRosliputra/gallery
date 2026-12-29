@@ -49,6 +49,7 @@ describe('db/migrations/001_init.sql', () => {
       'folder_move',
       'job_error',
       'login_failure',
+      'password_reset',
       'r2_delete',
       'r2_offline',
       'scan_run',
@@ -60,7 +61,7 @@ describe('db/migrations/001_init.sql', () => {
   it('is idempotent on a second run', async () => {
     const result = await runMigrations({ databaseUrl: requireTestDatabaseUrl() });
     expect(result.applied).toEqual([]);
-    expect(result.alreadyApplied).toBe(13);
+    expect(result.alreadyApplied).toBe(14);
   });
 
   it('rejects slugs outside [a-z0-9-]{3,60}', async () => {
