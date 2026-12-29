@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
 import { buildApp } from './app.js';
+import { workerResetMailer } from './auth/password-reset.js';
 import { loadConfig } from './config.js';
 import {
   createBoss,
@@ -54,6 +55,8 @@ const app = buildApp({
   version: config.version,
   logger: { level: config.logLevel },
   trustProxy: config.trustProxy,
+  ...(config.adminLogin ? { adminLogin: config.adminLogin } : {}),
+  ...(config.workerUpload ? { sendResetMail: workerResetMailer(config.workerUpload) } : {}),
   dataDir: config.dataDir,
   webDir: config.webDir,
   thumbBase: config.thumbBase,

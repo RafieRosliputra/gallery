@@ -15,6 +15,10 @@ hashed `_app/immutable/*` files are `public, max-age=31536000, immutable`,
 - `POST /s/api/auth/login` `{username,password}` → `{admin:{id,username}}`.
   Sets `gallery_session`: `HttpOnly; Secure; SameSite=Lax; Path=/s; Max-Age=2592000`.
   Five failures per 15 minutes per IP → `429` + `Retry-After`.
+- `POST /s/api/auth/login` also accepts `ADMIN_EMAIL` in `username`.
+- `POST /s/api/auth/forgot` `{email}` → always `202`. Emails a link only when `email` = `ADMIN_EMAIL`
+  (max 3 per hour, single use, 30 min). `503` when `ADMIN_EMAIL` or the mail Worker is not configured.
+- `POST /s/api/auth/reset` `{token,password}` → `204`; every session is signed out. `400` for a bad link or password.
 - `POST /s/api/auth/logout` → `204` (deletes the server-side session).
 - `GET /s/api/auth/session` → `{admin}` or `401`.
 

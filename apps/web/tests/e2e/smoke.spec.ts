@@ -138,3 +138,23 @@ test('admin route redirects to login and a valid login reaches the timeline', as
   await expect(page).toHaveURL(/\/s\/admin$/);
   await expect(page.getByRole('heading', { name: 'Timeline' })).toBeVisible();
 });
+
+test('forgot password and reset link reach the sign-in form', async ({ page }) => {
+  await page.goto('/s');
+  await page.getByRole('button', { name: 'Forgot password?' }).click();
+  await page.getByLabel('Admin email').fill('admin@example.com');
+  await page.getByRole('button', { name: 'Send reset link' }).click();
+  await expect(page.getByRole('status')).toContainText('expires in 30 minutes');
+
+  // Same tab, hash-only change: the link must still open the reset form.
+  await page.goto(`/s#reset=${'A'.repeat(43)}`);
+  await expect(page.getByRole('heading', { name: 'Set a new password' })).toBeVisible();
+  await expect(page).not.toHaveURL(/reset=/);
+  await page.getByLabel('New password', { exact: true }).fill('new-test-password');
+  await page.getByLabel('Repeat new password').fill('different');
+  await page.getByRole('button', { name: 'Save new password' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Passwords do not match.');
+  await page.getByLabel('Repeat new password').fill('new-test-password');
+  await page.getByRole('button', { name: 'Save new password' }).click();
+  await expect(page.getByRole('status')).toContainText('Password changed');
+});

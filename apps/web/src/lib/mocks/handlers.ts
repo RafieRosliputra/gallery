@@ -220,8 +220,12 @@ export const handlers = [
       const response: AdminSessionResponse = { admin: { id: '1', username: 'rafi' } };
       return json(response);
     }
-    return json({ error: 'invalid_credentials', message: 'Wrong username or password.' }, 401);
+    return json({ error: 'invalid_credentials', message: 'Wrong username, email or password.' }, 401);
   }),
+
+  http.post(`${API}/auth/forgot`, () => json({ ok: true }, 202)),
+
+  http.post(`${API}/auth/reset`, () => new HttpResponse(null, { status: 204 })),
 
   http.post(`${API}/auth/logout`, () => {
     if (typeof document !== 'undefined') {

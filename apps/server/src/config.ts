@@ -47,6 +47,8 @@ export interface Config {
   scanExclude: string[];
   /** Trust X-Forwarded-For / CF-Connecting-IP when resolving the client IP. */
   trustProxy: boolean;
+  /** ADMIN_EMAIL + ADMIN_USERNAME: the only address that can sign in by email or reset. */
+  adminLogin?: { username: string; email: string };
   /** Reject requests that do not carry the Worker's X-Origin-Secret (health is exempt). */
   originSecret?: string;
   /** Prefix in front of `/<derivKey>/<size>.webp` in API responses. */
@@ -215,6 +217,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('R2_KEY_SALT must be at least 16 characters');
   }
   const purge = loadPurgeConfig(env);
+  const adminLogin = loadAdminLogin(env);
 
   return {
     host: env.HOST ?? '0.0.0.0',
@@ -239,8 +242,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(cdnBase ? { cdnBase } : {}),
     ...(r2KeySalt ? { r2KeySalt } : {}),
     ...(purge ? { purge } : {}),
+    ...(adminLogin ? { adminLogin } : {}),
     scanWatch: booleanFlag('SCAN_WATCH', env.SCAN_WATCH, true),
   };
+}
+
+export function loadAdminLogin(env: NodeJS.ProcessEnv): { username: string; email: string } | undefined {
+  const email = env.ADMIN_EMAIL?.trim().toLowerCase() ?? '';
+  if (email === '') return undefined;
+  if (email.length > 254 || !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email)) {
+    throw new Error('ADMIN_EMAIL must be one email address');
+  }
+  return { email, username: env.ADMIN_USERNAME?.trim() || 'rafi' };
 }
 
 /** Both or neither: a half-configured purge is an error, not a silent no-op. */

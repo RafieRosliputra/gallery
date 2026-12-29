@@ -106,6 +106,15 @@ docker exec -it <app-container> node apps/server/dist/admin-cli.js rafi
 Open `https://johorstudio.com/s`, log in, confirm `GET /s/api/auth/session`
 returns the admin and that `/s/api/admin/status` is reachable.
 
+### Email sign-in and password reset
+
+1. Cloudflare → Email Service → Email Routing → Destination addresses: add the admin email and open the verification link.
+2. `cd worker && npx wrangler deploy` (adds the `ADMIN_MAIL` binding).
+3. TrueNAS app env, `app` service: `ADMIN_EMAIL=<admin email>`, `ADMIN_USERNAME=<existing admin username>`; snapshot `pg`, then redeploy.
+4. Open `/s` → **Forgot password?** → set the password from the emailed link.
+
+`ADMIN_EMAIL` is changed only here; the web app has no setting for it.
+
 ## 6. First scan
 
 The server starts one scan immediately when `SCAN_INTERVAL_MIN > 0` and then
