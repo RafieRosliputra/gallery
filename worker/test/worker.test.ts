@@ -455,3 +455,35 @@ describe('worker failure path', () => {
     expect(await response.text()).toContain('Galeri tidak dapat dicapai');
   });
 });
+
+describe('admin reset mail', () => {
+  const token = 'A'.repeat(43);
+  const call = (body: unknown, secret = UPLOAD_SECRET) => {
+    const sent: Record<string, unknown>[] = [];
+    const env = {
+      UPLOAD_SECRET,
+      ORIGIN_SECRET,
+      ADMIN_MAIL: { send: async (message: Record<string, unknown>) => void sent.push(message) },
+    } as unknown as Parameters<typeof worker.fetch>[1];
+    const request = new Request('https://johorstudio.com/s/_r2/_reset-mail', {
+      method: 'POST',
+      headers: { 'X-Upload-Secret': secret },
+      body: JSON.stringify(body),
+    });
+    return worker.fetch(request as never, env).then((response) => ({ status: response.status, sent }));
+  };
+
+  it('sends a fixed message with the link in the fragment', async () => {
+    const { status, sent } = await call({ to: 'admin@example.com', token });
+    expect(status).toBe(202);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: 'admin@example.com' });
+    expect(sent[0]?.['text']).toContain(`https://johorstudio.com/s#reset=${token}`);
+  });
+
+  it('refuses a wrong secret, several recipients and a malformed token', async () => {
+    expect(await call({ to: 'admin@example.com', token }, 'nope')).toEqual({ status: 403, sent: [] });
+    expect(await call({ to: 'a@example.com,b@example.com', token })).toEqual({ status: 400, sent: [] });
+    expect(await call({ to: 'admin@example.com', token: 'x y' })).toEqual({ status: 400, sent: [] });
+  });
+});

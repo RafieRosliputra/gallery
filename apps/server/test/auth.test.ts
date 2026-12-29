@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { buildApp } from '../src/app.ts';
@@ -8,18 +8,27 @@ import { createSession } from '../src/auth/sessions.ts';
 import { createPool, resetAndMigrate } from './helpers/db.ts';
 
 const USERNAME = 'rafi-admin';
+const EMAIL = 'admin@example.com';
 const PASSWORD = 'kata-laluan-uji-2026';
 
 describe('auth', () => {
   let pool: Pool;
   let app: FastifyInstance;
+  const mails: { to: string; token: string }[] = [];
 
   beforeAll(async () => {
     await resetAndMigrate();
     pool = createPool();
     const hash = await hashPassword(PASSWORD);
     await pool.query('INSERT INTO admin (username, pw_hash) VALUES ($1, $2)', [USERNAME, hash]);
-    app = buildApp({ pool, version: 'test' });
+    app = buildApp({
+      pool,
+      version: 'test',
+      adminLogin: { username: USERNAME, email: EMAIL },
+      sendResetMail: async (to, token) => {
+        mails.push({ to, token });
+      },
+    });
   });
 
   afterAll(async () => {
@@ -170,5 +179,53 @@ describe('auth', () => {
       headers: { cookie: `gallery_session=${session.token}` },
     });
     expect(expired.statusCode).toBe(401);
+  });
+
+  const post = (url: string, payload: object, ip: string) =>
+    app.inject({ method: 'POST', url: `/s/api/auth/${url}`, payload, headers: { 'x-forwarded-for': ip } });
+
+  it('signs in with the locked email, case-insensitively', async () => {
+    const ok = await post('login', { username: ' Admin@Example.com ', password: PASSWORD }, '10.5.0.1');
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ admin: { username: USERNAME } });
+    expect((await post('login', { username: 'other@example.com', password: PASSWORD }, '10.5.0.2')).statusCode).toBe(401);
+  });
+
+  it('answers the same for a wrong email and sends nothing', async () => {
+    const response = await post('forgot', { email: 'other@example.com' }, '10.6.0.1');
+    expect(response.statusCode).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mails).toHaveLength(0);
+  });
+
+  it('resets once, signs out every device, and limits emails to 3 per hour', async () => {
+    const login = await post('login', { username: USERNAME, password: PASSWORD }, '10.7.0.1');
+    const cookie = `gallery_session=${login.cookies.find((item) => item.name === 'gallery_session')?.value ?? ''}`;
+
+    for (let count = 0; count < 4; count += 1) {
+      expect((await post('forgot', { email: EMAIL }, '10.7.0.1')).statusCode).toBe(202);
+    }
+    await vi.waitFor(() => expect(mails).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mails).toHaveLength(3);
+    expect(mails.every((mail) => mail.to === EMAIL)).toBe(true);
+    const [first, second, third] = mails.map((mail) => mail.token);
+    const stored = await pool.query('SELECT 1 FROM password_reset WHERE token_hash = $1', [first]);
+    expect(stored.rowCount).toBe(0);
+
+    await pool.query("UPDATE password_reset SET expires_at = now() - interval '1 second' WHERE token_hash = $1", [
+      createHash('sha256').update(third ?? '').digest('hex'),
+    ]);
+    const next = 'new-test-password-2026';
+    expect((await post('reset', { token: third, password: next }, '10.7.0.1')).statusCode).toBe(400);
+    // A rejected password must not burn the link.
+    expect((await post('reset', { token: first, password: 'short' }, '10.7.0.1')).statusCode).toBe(400);
+    expect((await post('reset', { token: first, password: next }, '10.7.0.1')).statusCode).toBe(204);
+    expect((await post('reset', { token: first, password: next }, '10.7.0.1')).statusCode).toBe(400);
+    expect((await post('reset', { token: second, password: next }, '10.7.0.1')).statusCode).toBe(400);
+
+    expect((await app.inject({ method: 'GET', url: '/s/api/auth/session', headers: { cookie } })).statusCode).toBe(401);
+    expect((await post('login', { username: EMAIL, password: PASSWORD }, '10.7.0.2')).statusCode).toBe(401);
+    expect((await post('login', { username: EMAIL, password: next }, '10.7.0.2')).statusCode).toBe(200);
   });
 });

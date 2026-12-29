@@ -24,6 +24,7 @@ describe('db/migrations/001_init.sql', () => {
       '011_r2_cache.sql',
       '012_r2_sync.sql',
       '013_r2_offline.sql',
+      '014_password_reset.sql',
     ]);
     pool = createPool();
   });

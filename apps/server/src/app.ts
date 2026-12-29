@@ -17,6 +17,9 @@ export interface AppOptions {
   logger?: boolean | { level: string };
   /** Default true: the Worker/cloudflared sits in front of Fastify. */
   trustProxy?: boolean;
+  /** Admin account that may sign in with, and reset through, this email. */
+  adminLogin?: AuthDeps['adminLogin'];
+  sendResetMail?: AuthDeps['sendResetMail'];
   /** When set, every request except /s/api/health must carry X-Origin-Secret. */
   originSecret?: string;
   /** DATA_DIR; defaults to `data` relative to the process cwd (read-only API use). */
@@ -48,7 +51,12 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
   void app.register(cookie);
 
-  const auth: AuthDeps = { pool: options.pool, trustProxy };
+  const auth: AuthDeps = {
+    pool: options.pool,
+    trustProxy,
+    ...(options.adminLogin ? { adminLogin: options.adminLogin } : {}),
+    ...(options.sendResetMail ? { sendResetMail: options.sendResetMail } : {}),
+  };
 
   if (options.originSecret) {
     const secret = options.originSecret;

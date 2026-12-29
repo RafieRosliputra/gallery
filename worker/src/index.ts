@@ -2,6 +2,7 @@
 // - GET /s/t/<key>/<size>.webp → R2 (immutable), fallback to origin
 // - PUT /s/_r2/<key>           → R2 write (derivative or original), requires X-Upload-Secret
 // - POST /s/_r2/_delete         → R2 delete {keys} + CDN purge, requires X-Upload-Secret
+// - POST /s/_r2/_reset-mail     → admin password reset email, requires X-Upload-Secret
 // - everything else            → origin app on tnas via Workers VPC (Cloudflare Tunnel), never public
 //
 // - origin down → public API, SPA shell and ZIPs from the offline copy in R2 (offline.ts)
@@ -21,6 +22,9 @@ export interface Env {
   CDN_BASE?: string;
   CF_ZONE_ID?: string;
   CF_PURGE_TOKEN?: string;
+  ADMIN_MAIL?: {
+    send(message: { from: { email: string; name: string }; to: string; subject: string; text: string }): Promise<unknown>;
+  };
 }
 
 const ORIGIN_BASE = 'http://app:3000';
@@ -33,6 +37,7 @@ const ORIGINAL_KEY = /^o\/[a-f0-9]{40}\.[a-z0-9]{1,5}$/;
 /** Workers Paid accepts 100 MB request bodies; keep a margin. */
 const MAX_ORIGINAL_BYTES = 95 * 1024 * 1024;
 const DELETE_PATH = '/s/_r2/_delete';
+const RESET_MAIL_PATH = '/s/_r2/_reset-mail';
 /** Offline copy pushed by the NAS: album/client manifests and the SPA shell. */
 const MANIFEST_KEY = /^m\/[a-z0-9-]{3,60}\.json$/;
 const WEB_KEY = /^w\/(current\.json|[a-f0-9]{16}\/[A-Za-z0-9._@-]+(\/[A-Za-z0-9._@-]+)*)$/;
@@ -147,6 +152,36 @@ async function deleteKeys(req: Request, env: Env): Promise<Response> {
   });
 }
 
+/** Fixed message: callers choose only the recipient and token, never text or link host. */
+async function sendResetMail(req: Request, env: Env): Promise<Response> {
+  const body = (await req.json().catch(() => null)) as { to?: unknown; token?: unknown } | null;
+  const to = body?.to;
+  const token = body?.token;
+  if (typeof to !== 'string' || to.length > 254 || !/^[^\s@,]+@[^\s@,]+$/.test(to)) return text('bad recipient', 400);
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return text('bad token', 400);
+  if (!env.ADMIN_MAIL) return text('mail not configured', 503);
+  try {
+    await env.ADMIN_MAIL.send({
+      from: { email: 'noreply@johorstudio.com', name: 'JohorStudio' },
+      to,
+      subject: 'Reset your JohorStudio gallery password',
+      text: [
+        'Open this link to set a new password for the JohorStudio gallery admin:',
+        '',
+        // Fragment, so the token never reaches server or proxy logs.
+        `https://johorstudio.com/s#reset=${token}`,
+        '',
+        'The link works once and expires in 30 minutes.',
+        'If you did not ask for this, ignore this email. Your password stays the same.',
+      ].join('\n'),
+    });
+  } catch (error) {
+    console.error('reset mail failed', (error as { code?: string }).code ?? 'unknown');
+    return text('mail failed', 502);
+  }
+  return text('ok', 202);
+}
+
 /** Offline copy object (manifest or web shell file), buffered (small). */
 async function putOffline(req: Request, env: Env, key: string): Promise<Response> {
   const contentType = req.headers.get('content-type') ?? '';
@@ -190,6 +225,10 @@ export default {
       if (p === DELETE_PATH) {
         if (req.method !== 'POST') return text('method not allowed', 405);
         return deleteKeys(req, env);
+      }
+      if (p === RESET_MAIL_PATH) {
+        if (req.method !== 'POST') return text('method not allowed', 405);
+        return sendResetMail(req, env);
       }
       if (req.method !== 'PUT') return text('method not allowed', 405);
       const key = p.slice(UPLOAD_PATH.length);

@@ -20,5 +20,9 @@
   "r2_buckets": [
     { "binding": "GALLERY", "bucket_name": "johorstudio-gallery" }
   ],
+  // Admin password reset. Delivers only to verified destination addresses of the account.
+  "send_email": [
+    { "name": "ADMIN_MAIL", "allowed_sender_addresses": ["noreply@johorstudio.com"] }
+  ],
   "observability": { "enabled": true }
 }
